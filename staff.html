@@ -35,11 +35,11 @@
 <script src="item-images.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js"></script>
 
-<link rel="stylesheet" href="app.css?v=20261126b">
-<link rel="stylesheet" href="attendance.css?v=20261126b">
-<link rel="stylesheet" href="share-cart.css?v=20261126b">
-<link rel="stylesheet" href="photo-upload.css?v=20261126b">
-<link rel="stylesheet" href="qr-tool.css?v=20261126b">
+<link rel="stylesheet" href="app.css?v=20261128a">
+<link rel="stylesheet" href="attendance.css?v=20261128a">
+<link rel="stylesheet" href="share-cart.css?v=20261128a">
+<link rel="stylesheet" href="photo-upload.css?v=20261128a">
+<link rel="stylesheet" href="qr-tool.css?v=20261128a">
 </head>
 <body data-page="staff">
 
@@ -342,6 +342,12 @@
       </div>
       <button class="qrf-test" id="qrTestBtn" type="button">اطبع 5 ملصقات تجريبية</button>
       <div class="qrf-sub" id="qrTestMsg" role="status"></div>
+      <!-- بحث وإضافة صنف: من بيانات الشيت المحمّلة فقط، ويُضاف حتى لو خالف المرشحات -->
+      <div class="qrf-find">
+        <label class="qrf-title" for="qrFind">بحث وإضافة صنف <span class="qrf-sub">(يُضاف حتى لو خالف المرشحات)</span></label>
+        <span class="sr-wrap"><input type="search" id="qrFind" class="qrf-input" placeholder="رقم الصنف أو جزء من اسمه" autocomplete="off" enterkeyhint="search"><button type="button" class="sr-clr" id="qrFindClear" aria-label="مسح البحث">×</button></span>
+        <div class="qrf-find-res" id="qrFindRes" hidden></div>
+      </div>
       <div class="qrf-sel-btns">
         <button type="button" id="qrSelAll">تحديد الكل</button>
         <button type="button" id="qrSelNone">إلغاء الكل</button>
@@ -513,13 +519,13 @@
     <button type="button" class="lb-btn" id="lbIn" aria-label="تكبير">+</button>
   </div>
 </div>
-<script src="app.js?v=20261126b"></script>
-<script src="share-cart.js?v=20261126b"></script>
-<script src="attendance-core.js?v=20261126b"></script>
-<script src="attendance.js?v=20261126b"></script>
+<script src="app.js?v=20261128a"></script>
+<script src="share-cart.js?v=20261128a"></script>
+<script src="attendance-core.js?v=20261128a"></script>
+<script src="attendance.js?v=20261128a"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="photo-upload.js?v=20261126b"></script>
-<script src="qr-tool.js?v=20261126b"></script>
+<script src="photo-upload.js?v=20261128a"></script>
+<script src="qr-tool.js?v=20261128a"></script>
 </body>
 </html>
