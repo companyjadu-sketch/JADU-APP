@@ -61,8 +61,12 @@
 .qrf-hit{ display:grid; grid-template-columns:44px minmax(0,1fr) auto; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid var(--line, #322F2A); font-size:13px; }
 .qrf-hit:last-child{ border-bottom:none; }
 .qrf-hit .qrf-num{ font-family:'IBM Plex Mono',monospace; font-weight:700; direction:ltr; text-align:right; }
-.qrf-hit .qrf-name{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.qrf-hit .qrf-name{ min-width:0; }
+/* اسم الصنف يلتف لسطرين كحد أقصى ثم يُقصّ بنقاط؛ والشركة · بلد الصنع · اللون سطر رمادي بالمنطق نفسه */
+.qrf-hit .qrf-text, .qrf-hit .qrf-meta{ display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; white-space:normal; overflow-wrap:anywhere; }
+.qrf-hit .qrf-text{ line-height:1.35; }
 .qrf-hit .qrf-type{ display:block; font-size:11px; color:var(--steel-500, #9A9484); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.qrf-hit .qrf-meta{ font-size:11px; line-height:1.35; color:var(--steel-500, #9A9484); }
 .qrf-add, .qrf-add-all{ padding:6px 12px; border-radius:9px; border:0; background:var(--amber, #E10A1E); color:#fff; font:inherit; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
 .qrf-add:disabled{ background:transparent; border:1px solid var(--line, #322F2A); color:var(--steel-500, #9A9484); cursor:default; }
 .qrf-add-all:disabled{ opacity:.45; cursor:default; }

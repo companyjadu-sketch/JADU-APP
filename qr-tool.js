@@ -193,8 +193,12 @@
       const n = String(it.number).trim();
       const row = document.createElement('div'); row.className = 'qrf-hit';
       const nu = document.createElement('span'); nu.className = 'qrf-num'; nu.textContent = n;
-      const nm = document.createElement('span'); nm.className = 'qrf-name'; nm.textContent = it.name || '—'; nm.title = it.name || '';
-      const ty = document.createElement('span'); ty.className = 'qrf-type'; ty.textContent = typeOf(it); nm.append(ty);
+      const nm = document.createElement('span'); nm.className = 'qrf-name'; nm.title = it.name || '';
+      const tx = document.createElement('span'); tx.className = 'qrf-text'; tx.textContent = it.name || '—';   // الاسم: سطران كحد أقصى
+      const ty = document.createElement('span'); ty.className = 'qrf-type'; ty.textContent = typeOf(it); nm.append(tx, ty);
+      // للتمييز بين الأصناف المتشابهة فقط (ليست جزءًا من البحث): الشركة · بلد الصنع · اللون، بلا الفارغ
+      const meta = [it.company, it.country, it.color].map(norm).filter(Boolean).join(' · ');
+      if (meta) { const mt = document.createElement('span'); mt.className = 'qrf-meta'; mt.textContent = meta; mt.title = meta; nm.append(mt); }
       const b = document.createElement('button'); b.type = 'button'; b.className = 'qrf-add'; b.dataset.add = n;
       const has = inList.has(n); b.disabled = has; b.textContent = has ? '✓ في القائمة' : 'إضافة';
       row.append(nu, nm, b); listEl.appendChild(row);
