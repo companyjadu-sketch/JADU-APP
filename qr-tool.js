@@ -73,6 +73,7 @@
   let selRows = [];                    // [{ number, name }] نتيجة التصفية + اليدوي، مرتبة رقميًا
   let excludedCount = 0;               // عدد ما استبعدته الكلمات من نتيجة التصفية
   let focusNum = null;                 // الصنف المعروض ملصقه في المعاينة
+  const found = new Map();             // رقم -> اسم: أصناف أضيفت من «بحث وإضافة صنف» (تبقى بعد مسح البحث)
   const st = n => { if (!rowState.has(n)) rowState.set(n, { on: true, copies: 1 }); return rowState.get(n); };
   const clampCopies = v => Math.min(MAX_COPIES, Math.max(1, Math.floor(Number(v)) || 1));
 
@@ -93,6 +94,7 @@
     const add = it => { const n = String(it.number).trim(); if (!n || seen.has(n)) return; seen.add(n); selRows.push({ number: n, name: it.name }); };
     filterItems().forEach(add);
     current.forEach(add);              // الأرقام اليدوية تُضاف كما هي (بلا تصفية)
+    found.forEach((name, number) => add({ number, name }));   // ومثلها ما أضيف من البحث
     selRows.sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true }));
     if (!selRows.some(r => r.number === focusNum))
       focusNum = selRows.length ? (selRows.find(r => r.number.length === 4) || selRows[0]).number : null;
@@ -139,6 +141,7 @@
       cp.min = '1'; cp.max = String(MAX_COPIES); cp.step = '1'; cp.inputMode = 'numeric'; cp.value = String(s.copies);
       cp.setAttribute('aria-label', 'عدد النسخ للصنف ' + r.number);
       nm.title = r.name || '';
+      if (found.has(r.number)) { const tg = document.createElement('span'); tg.className = 'qrf-tag'; tg.textContent = 'بحث'; nm.prepend(tg); }
       const step = document.createElement('span'); step.className = 'qrf-step';
       const btn = (d, label) => {
         const b = document.createElement('button'); b.type = 'button'; b.dataset.step = String(d);
@@ -150,6 +153,64 @@
     list.replaceChildren(frag);
     updateCount();
     renderLabelPreview();
+    renderFind();                      // حالة «مضاف» في نتائج البحث تتبع القائمة
+  }
+
+  // =====================================================================
+  // بحث وإضافة صنف: يبحث في ITEMS المحمّلة فقط (لا Firestore)، ولا يغيّر المرشحات.
+  // رقم الصنف: يطابق بداية الرقم. الاسم: يحتوي النص، بنفس تطبيع الاستبعاد (أ/إ/آ=ا، ة=ه، ى=ي).
+  // =====================================================================
+  const FIND_SHOW = 30;
+  function findMatches(){
+    const q = searchKey($('qrFind') ? $('qrFind').value : '');
+    if (!q) return null;
+    const words = q.split(' ').filter(Boolean), digits = /^\d+$/.test(q);
+    const hits = ITEMS.filter(it => {
+      const n = String(it.number).trim();
+      if (digits && n.startsWith(q)) return true;
+      const name = searchKey(it.name);
+      return words.every(w => name.includes(w));
+    });
+    // الرقم المطابق تمامًا أولًا، ثم بقية الأرقام، ثم ترتيب رقمي
+    return hits.sort((a, b) => (String(b.number) === q) - (String(a.number) === q)
+      || String(a.number).localeCompare(String(b.number), 'en', { numeric: true }));
+  }
+  function renderFind(){
+    const box = $('qrFindRes'); if (!box) return;
+    const hits = findMatches();
+    if (!hits) { box.hidden = true; box.textContent = ''; return; }
+    box.hidden = false;
+    const inList = new Set(selRows.map(r => r.number));
+    const notIn = hits.filter(it => !inList.has(String(it.number).trim()));
+    const head = document.createElement('div'); head.className = 'qrf-find-head';
+    const txt = document.createElement('span');
+    txt.textContent = hits.length ? hits.length + ' نتيجة' + (hits.length > FIND_SHOW ? ' — تظهر أول ' + FIND_SHOW : '') : 'لا نتيجة';
+    const all = document.createElement('button'); all.type = 'button'; all.className = 'qrf-add-all'; all.dataset.addAll = '1';
+    all.textContent = 'إضافة الكل (' + notIn.length + ')'; all.disabled = !notIn.length;
+    head.append(txt, all);
+    const listEl = document.createElement('div'); listEl.className = 'qrf-find-list';
+    hits.slice(0, FIND_SHOW).forEach(it => {
+      const n = String(it.number).trim();
+      const row = document.createElement('div'); row.className = 'qrf-hit';
+      const nu = document.createElement('span'); nu.className = 'qrf-num'; nu.textContent = n;
+      const nm = document.createElement('span'); nm.className = 'qrf-name'; nm.title = it.name || '';
+      const tx = document.createElement('span'); tx.className = 'qrf-text'; tx.textContent = it.name || '—';   // الاسم: سطران كحد أقصى
+      const ty = document.createElement('span'); ty.className = 'qrf-type'; ty.textContent = typeOf(it); nm.append(tx, ty);
+      // للتمييز بين الأصناف المتشابهة فقط (ليست جزءًا من البحث): الشركة · بلد الصنع · اللون، بلا الفارغ
+      const meta = [it.company, it.country, it.color].map(norm).filter(Boolean).join(' · ');
+      if (meta) { const mt = document.createElement('span'); mt.className = 'qrf-meta'; mt.textContent = meta; mt.title = meta; nm.append(mt); }
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'qrf-add'; b.dataset.add = n;
+      const has = inList.has(n); b.disabled = has; b.textContent = has ? '✓ في القائمة' : 'إضافة';
+      row.append(nu, nm, b); listEl.appendChild(row);
+    });
+    box.replaceChildren(head, listEl);
+  }
+  async function addFound(items){
+    const fresh = items.filter(it => !selRows.some(r => r.number === String(it.number).trim()));
+    if (fresh.length > CONFIRM_OVER && !(await showConfirm('إضافة ' + fresh.length + ' صنف إلى قائمة الطباعة؟', { title: 'إضافة عدد كبير', okText: 'نعم، أضف' }))) return;
+    fresh.forEach(it => found.set(String(it.number).trim(), it.name));
+    if (fresh.length) focusNum = String(fresh[fresh.length - 1].number).trim();
+    rebuildSel();
   }
 
   // قائمة المخازن من أعمدة الشيت نفسها، مع عدد الأصناف المتوفرة في كل مخزن
@@ -368,8 +429,9 @@
   // تفريغ الشاشة (عند الخروج، أو إذا ظهرت لغير الإدارة)
   function wipe(){
     current = []; selRows = []; focusNum = null; excludedCount = 0;
-    selectedTypes.clear(); rowState.clear(); clearInterval(waitTimer);
-    ['qrInput', 'qrExclude', 'qrTypeSearch'].forEach(id => { $(id).value = ''; });
+    selectedTypes.clear(); rowState.clear(); found.clear(); clearInterval(waitTimer);
+    ['qrInput', 'qrExclude', 'qrTypeSearch', 'qrFind'].forEach(id => { if ($(id)) $(id).value = ''; });
+    if ($('qrFindRes')) { $('qrFindRes').hidden = true; $('qrFindRes').textContent = ''; }
     ['qrTypeList', 'qrSelList', 'qrLabelPreview', 'qrPreview'].forEach(id => { $(id).textContent = ''; });
     ['qrMsg', 'qrTestMsg', 'qrExNote', 'qrLabelNum', 'qrSelSub', 'qrSelCount'].forEach(id => { $(id).textContent = ''; });
     $('qrStockSel').value = ''; $('qrActions').hidden = true; $('qrPrintSelBtn').disabled = true;
@@ -412,6 +474,17 @@
     let exTimer = null;
     $('qrExclude')?.addEventListener('input', () => { clearTimeout(exTimer); exTimer = setTimeout(rebuildSel, 250); });
     $('qrStockSel')?.addEventListener('change', rebuildSel);
+
+    // بحث وإضافة صنف: تصفية فورية للنتائج فقط (المرشحات وقائمة الطباعة لا تتغير بالكتابة)
+    let findTimer = null;
+    $('qrFind')?.addEventListener('input', () => { clearTimeout(findTimer); findTimer = setTimeout(renderFind, 120); });
+    $('qrFind')?.addEventListener('keydown', e => { if (e.key === 'Escape') { $('qrFind').value = ''; renderFind(); } });
+    $('qrFindClear')?.addEventListener('click', () => { $('qrFind').value = ''; renderFind(); $('qrFind').focus(); });
+    $('qrFindRes')?.addEventListener('click', e => {
+      const one = e.target.closest('button[data-add]');
+      if (one) { const it = ITEMS.find(x => String(x.number).trim() === one.dataset.add); if (it) addFound([it]); return; }
+      if (e.target.closest('button[data-add-all]')) addFound(findMatches() || []);
+    });
 
     // قائمة الطباعة: استبعاد صنف + عدد النسخ (1–99)
     const list = $('qrSelList');

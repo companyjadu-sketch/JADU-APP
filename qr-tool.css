@@ -51,6 +51,27 @@
 .qrf-row:has(.qrf-on:not(:checked)) .qrf-num, .qrf-row:has(.qrf-on:not(:checked)) .qrf-name{ opacity:.45; text-decoration:line-through; }
 .qrf-sel .primary-btn:disabled{ opacity:.45; cursor:default; }
 
+/* بحث وإضافة صنف إلى قائمة الطباعة */
+.qrf-find{ margin:0 0 10px; }
+.qrf-find .sr-wrap{ display:flex; }
+.qrf-find-res{ margin-top:6px; border:1px solid var(--line, #322F2A); border-radius:10px; background:var(--bg, #0F0E0D); }
+.qrf-find-res[hidden]{ display:none; }
+.qrf-find-head{ display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--line, #322F2A); font-size:12.5px; }
+.qrf-find-list{ max-height:260px; overflow:auto; }
+.qrf-hit{ display:grid; grid-template-columns:44px minmax(0,1fr) auto; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid var(--line, #322F2A); font-size:13px; }
+.qrf-hit:last-child{ border-bottom:none; }
+.qrf-hit .qrf-num{ font-family:'IBM Plex Mono',monospace; font-weight:700; direction:ltr; text-align:right; }
+.qrf-hit .qrf-name{ min-width:0; }
+/* اسم الصنف يلتف لسطرين كحد أقصى ثم يُقصّ بنقاط؛ والشركة · بلد الصنع · اللون سطر رمادي بالمنطق نفسه */
+.qrf-hit .qrf-text, .qrf-hit .qrf-meta{ display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; white-space:normal; overflow-wrap:anywhere; }
+.qrf-hit .qrf-text{ line-height:1.35; }
+.qrf-hit .qrf-type{ display:block; font-size:11px; color:var(--steel-500, #9A9484); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.qrf-hit .qrf-meta{ font-size:11px; line-height:1.35; color:var(--steel-500, #9A9484); }
+.qrf-add, .qrf-add-all{ padding:6px 12px; border-radius:9px; border:0; background:var(--amber, #E10A1E); color:#fff; font:inherit; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
+.qrf-add:disabled{ background:transparent; border:1px solid var(--line, #322F2A); color:var(--steel-500, #9A9484); cursor:default; }
+.qrf-add-all:disabled{ opacity:.45; cursor:default; }
+.qrf-row .qrf-tag{ display:inline-block; margin-inline-end:6px; padding:0 6px; border-radius:6px; font-size:10.5px; border:1px solid var(--amber, #E10A1E); color:var(--steel-900, #F4F1EA); vertical-align:1px; }
+
 /* طباعة: ملصق 58×38 مم لكل صفحة، بهوامش صفر، وكسر صفحة بعد كل ملصق */
 #qrPrintArea{ display:none; }
 @media print{
