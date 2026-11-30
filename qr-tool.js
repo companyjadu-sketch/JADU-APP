@@ -112,6 +112,7 @@
     $('qrSelCount').textContent = t.items + ' صنف — ' + t.labels + ' ملصق';
     $('qrSelSub').textContent = selRows.length > t.items ? 'ألغيت يدويًا: ' + (selRows.length - t.items) : '';
     $('qrPrintSelBtn').disabled = !t.labels;
+    renderFind();                      // عدد «إضافة الكل» يتبع أي تغيير في التحديد
   }
 
   // معاينة ملصق الصنف المختار (بنفس دالة الطباعة)
@@ -153,7 +154,6 @@
     list.replaceChildren(frag);
     updateCount();
     renderLabelPreview();
-    renderFind();                      // حالة «مضاف» في نتائج البحث تتبع القائمة
   }
 
   // =====================================================================
