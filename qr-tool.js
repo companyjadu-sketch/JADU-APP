@@ -180,13 +180,13 @@
     const hits = findMatches();
     if (!hits) { box.hidden = true; box.textContent = ''; return; }
     box.hidden = false;
-    const inList = new Set(selRows.map(r => r.number));
-    const notIn = hits.filter(it => !inList.has(String(it.number).trim()));
+    const onSet = new Set(selRows.filter(r => st(r.number).on).map(r => r.number));   // المحدد ✓ حاليًا
+    const notOn = hits.filter(it => !onSet.has(String(it.number).trim()));           // غير مضاف أو مضاف غير محدد
     const head = document.createElement('div'); head.className = 'qrf-find-head';
     const txt = document.createElement('span');
     txt.textContent = hits.length ? hits.length + ' نتيجة' + (hits.length > FIND_SHOW ? ' — تظهر أول ' + FIND_SHOW : '') : 'لا نتيجة';
     const all = document.createElement('button'); all.type = 'button'; all.className = 'qrf-add-all'; all.dataset.addAll = '1';
-    all.textContent = 'إضافة الكل (' + notIn.length + ')'; all.disabled = !notIn.length;
+    all.textContent = 'إضافة الكل (' + notOn.length + ')'; all.disabled = !notOn.length;
     head.append(txt, all);
     const listEl = document.createElement('div'); listEl.className = 'qrf-find-list';
     hits.slice(0, FIND_SHOW).forEach(it => {
@@ -200,7 +200,7 @@
       const meta = [it.company, it.country, it.color].map(norm).filter(Boolean).join(' · ');
       if (meta) { const mt = document.createElement('span'); mt.className = 'qrf-meta'; mt.textContent = meta; mt.title = meta; nm.append(mt); }
       const b = document.createElement('button'); b.type = 'button'; b.className = 'qrf-add'; b.dataset.add = n;
-      const has = inList.has(n); b.disabled = has; b.textContent = has ? '✓ في القائمة' : 'إضافة';
+      b.textContent = 'إضافة';          // دائمًا «إضافة»: إن كان في القائمة يُحدَّد فقط دون تكرار
       row.append(nu, nm, b); listEl.appendChild(row);
     });
     box.replaceChildren(head, listEl);
@@ -208,6 +208,7 @@
   async function addFound(items){
     const fresh = items.filter(it => !selRows.some(r => r.number === String(it.number).trim()));
     if (fresh.length > CONFIRM_OVER && !(await showConfirm('إضافة ' + fresh.length + ' صنف إلى قائمة الطباعة؟', { title: 'إضافة عدد كبير', okText: 'نعم، أضف' }))) return;
+    items.forEach(it => { st(String(it.number).trim()).on = true; });   // كل نتيجة تُحدَّد ✓، والموجود لا يتكرر
     fresh.forEach(it => found.set(String(it.number).trim(), it.name));
     if (fresh.length) focusNum = String(fresh[fresh.length - 1].number).trim();
     rebuildSel();
@@ -482,7 +483,11 @@
     $('qrFindClear')?.addEventListener('click', () => { $('qrFind').value = ''; renderFind(); $('qrFind').focus(); });
     $('qrFindRes')?.addEventListener('click', e => {
       const one = e.target.closest('button[data-add]');
-      if (one) { const it = ITEMS.find(x => String(x.number).trim() === one.dataset.add); if (it) addFound([it]); return; }
+      if (one) {
+        const it = ITEMS.find(x => String(x.number).trim() === one.dataset.add);
+        if (it) { focusNum = String(it.number).trim(); addFound([it]); }   // موجود: يُحدَّد ✓ فقط
+        return;
+      }
       if (e.target.closest('button[data-add-all]')) addFound(findMatches() || []);
     });
 

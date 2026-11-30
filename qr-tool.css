@@ -54,6 +54,7 @@
 /* بحث وإضافة صنف إلى قائمة الطباعة */
 .qrf-find{ margin:0 0 10px; }
 .qrf-find .sr-wrap{ display:flex; }
+#qrFind::-webkit-search-cancel-button{ -webkit-appearance:none; appearance:none; display:none; }   /* X المتصفح الزرقاء؛ تبقى × الموقع */
 .qrf-find-res{ margin-top:6px; border:1px solid var(--line, #322F2A); border-radius:10px; background:var(--bg, #0F0E0D); }
 .qrf-find-res[hidden]{ display:none; }
 .qrf-find-head{ display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--line, #322F2A); font-size:12.5px; }
