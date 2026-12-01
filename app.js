@@ -1359,6 +1359,8 @@ let currentItem = null;
 // شاشة الصنف الواصلة من رابط QR للزبون: اسم + صورة + سعر قطاعي + متوفر/غير متوفر فقط (opts.qr)
 // ملاحظة: هذا إخفاء في الواجهة فقط — بيانات الشيت العام نفسها لم تتغير.
 let currentDetailQr = false;
+// زر المسح في تفاصيل الصنف: نفس أيقونة زر المسح في شاشة البحث (#employeeScanBtn) منسوخة منه حرفيًا
+const SCAN_ICON_SVG = (document.querySelector('#employeeScanBtn svg') || {}).outerHTML || '';
 function openItemDetail(number, opts){
   const item = ITEMS.find(it => it.number === number);
   if(!item) return;
@@ -1381,8 +1383,13 @@ function openItemDetail(number, opts){
       <span class="ic-zoom-hint" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/></svg></span>
     </button>` : ''}
     ${qrOnly ? '' : `<div class="ic-num">${escapeHtml(item.number)}</div>`}
-    <h3>${escapeHtml(item.name) || '—'}</h3>
-    <div class="ic-price">${formatPrice(item.priceRetail)}</div>
+    <div class="ic-head">
+      <div class="ic-head-txt">
+        <h3>${escapeHtml(item.name) || '—'}</h3>
+        <div class="ic-price">${formatPrice(item.priceRetail)}</div>
+      </div>
+      <button type="button" class="scan-btn ic-scan-btn" id="detailScanBtn" title="مسح رمز QR" aria-label="مسح رمز QR">${SCAN_ICON_SVG}</button>
+    </div>
     <div class="stat-grid">
       ${isAdminContext ? `<div class="stat wide"><span class="k">سعر الجملة</span><span class="v big">${formatPrice(item.priceWholesale)}</span></div>` : ''}
       ${qrOnly ? '' : `<div class="stat"><span class="k">الشركة المصنعة</span><span class="v">${escapeHtml(item.company) || '—'}</span></div>
@@ -1949,13 +1956,35 @@ function matchScan_(scan){
   if(byNumber.length || scan.kind === 'link') return byNumber;
   return ITEMS.filter(it => it.typeCode === scan.value);
 }
+// المسح من زر صفحة تفاصيل الصنف: النتيجة تستبدل الصنف المعروض في الصفحة نفسها
+let camFromDetail = false;
+// تنظيف الرابط بـ replaceState (بلا ?item=) بعد أن يُزال أثر نافذة الكاميرا من التاريخ، فلا يتراكم سجل الرجوع
+function replaceDetailUrl_(){
+  const run = () => {
+    try { const u = new URL(location.href); u.searchParams.delete('item'); history.replaceState(history.state, '', u.pathname + u.search + u.hash); } catch(e){}
+  };
+  setTimeout(() => { if(owedBacks) navQueue.push(run); else run(); }, 0);
+}
+function handleDetailScan_(scan, matches){
+  if(matches.length === 1){
+    openItemDetail(matches[0].number, { qr: scan.kind === 'link' });
+    replaceDetailUrl_();
+    try { window.scrollTo(0, 0); } catch(e){}
+  } else if(matches.length > 1){
+    showAlert(`الكود "${scan.value}" مسجّل بأكثر من صنف — ابحث عنه من شاشة البحث.`, { title:"كود مكرر" });
+  } else {
+    showAlert("لم يُعثر على صنف بهذا الرمز.", { title:"الصنف غير موجود" });
+  }
+}
 function handleScanResult(raw){
   if(scanResultHandled) return; // نتيجة ثانية من المحرك الآخر بعد ما عالجنا نتيجة سابقة — نتجاهلها
   const scan = parseScan_(raw), text = scan.value;
   scanResultHandled = true;
+  const fromDetail = camFromDetail && employeeStep === 'detail';
   closeCamera();
   // نجمع كل الأصناف المطابقة (مو أول واحد بس) لاكتشاف حالة تكرار نفس الكود بأكثر من صنف
   const matches = matchScan_(scan);
+  if(fromDetail){ handleDetailScan_(scan, matches); return; }
   // رمز غريب: رابط ليس لصنف من جادو، أو نص غير رقمي لا يطابق شيئًا. لا نفتحه ولا نعرض محتواه
   if(scan.kind === 'foreign' || (!matches.length && scan.kind === 'code' && !/^\d+$/.test(text))){
     showConfirm("هذا الرمز لا يخص أي صنف في جادو.", { title:"ليس صنفا من جادو", okText:"مسح مرة أخرى", cancelText:"حسنًا" })
@@ -2179,8 +2208,15 @@ function closeCamera(){
   camVideoTrack = null;
   camDetector = null;
   camVideo.srcObject = null;
+  camFromDetail = false;
 }
-document.getElementById('employeeScanBtn')?.addEventListener('click', () => openCamera());
+document.getElementById('employeeScanBtn')?.addEventListener('click', () => { camFromDetail = false; openCamera(); });
+// زر المسح داخل بطاقة تفاصيل الصنف (تُعاد كتابتها مع كل صنف، فالاستماع على البطاقة نفسها)
+document.getElementById('employeeItemCard')?.addEventListener('click', e => {
+  if(!e.target.closest('#detailScanBtn')) return;
+  camFromDetail = true;
+  openCamera();
+});
 document.getElementById('camCloseBtn')?.addEventListener('click', closeCamera);
 
 // ربط كل النوافذ المنبثقة بزر الرجوع
