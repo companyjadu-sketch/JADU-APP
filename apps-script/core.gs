@@ -65,6 +65,53 @@ function attIsTripRequest(r){ return attRequestKind(r) === "trip"; }
 // رقم طلب السفر (يجمع كل أيام الطلب الواحد): "طلب سفر عمل #ab12 …"
 function attTripGroup(r){ var m = String(r.pending || "").match(/^طلب سفر عمل #(\w+)/); return m ? m[1] : ""; }
 
+// ---------------------------------------------------------------------
+// الخروج المؤقت أثناء الدوام (أذونات الخروج)
+//   • مفتوح: خرج ولم يسجّل رجوعه — لا يُحسب شيء حتى يُغلق
+//   • بانتظار: لا يغيّر شيئًا في الحساب حتى تقرر الإدارة
+//   • موافق: المدة بعذر — تُطرح من ساعات العمل ومن الساعات المطلوبة لذلك اليوم (لا نقص)
+//   • مرفوض: المدة تُطرح من ساعات العمل فقط — فتصير نقص ساعات عاديًا
+// exits: [{id, emp, date, out, back, dur, note, status, real, by, at, source}]
+// ---------------------------------------------------------------------
+var ATT_EXIT = { OPEN: "مفتوح", PENDING: "بانتظار", OK: "موافق", REJECTED: "مرفوض" };
+function attExitIndex(exits){
+  var idx = {};
+  (exits || []).forEach(function(x){
+    var k = x.emp + "|" + x.date;
+    var e = idx[k] || (idx[k] = { list: [], okMin: 0, badMin: 0, pendMin: 0, pend: 0, open: 0 });
+    e.list.push(x);
+    var d = Number(x.dur) || 0;
+    if (x.status === ATT_EXIT.OK) e.okMin += d;
+    else if (x.status === ATT_EXIT.REJECTED) e.badMin += d;
+    else if (x.status === ATT_EXIT.PENDING) { e.pendMin += d; e.pend++; }
+    else if (x.status === ATT_EXIT.OPEN) e.open++;
+  });
+  Object.keys(idx).forEach(function(k){ idx[k].list.sort(function(a, b){ return (attToMin(a.out) || 0) - (attToMin(b.out) || 0); }); });
+  return idx;
+}
+// يتحقق من خروج جديد أو معدَّل: بعد الحضور وقبل الانصراف في نفس اليوم، وبدون تداخل مع خروج آخر
+// rec: سجل اليوم، list: خروجات نفس الموظف في نفس اليوم، x: {id, out, back} (back فارغ = خروج مفتوح)
+// يرجع نص الخطأ أو "" إذا كان صحيحًا
+function attExitCheck(rec, list, x){
+  var a = attToMin(x.out), b = x.back ? attToMin(x.back) : null;
+  if (a === null) return "اختر وقت الخروج";
+  if (!rec || !rec.inTime) return "لا يوجد حضور مسجّل لهذا اليوم — الخروج المؤقت يكون بين الحضور والانصراف";
+  if (a < attToMin(rec.inTime)) return "وقت الخروج قبل وقت حضورك (" + attFmt12(rec.inTime) + ")";
+  if (b !== null && b <= a) return "وقت الرجوع لازم يكون بعد وقت الخروج";
+  var out = attToMin(rec.outTime);
+  if (out !== null && (b === null ? a >= out : b > out)) return "الخروج لازم يكون قبل وقت انصرافك (" + attFmt12(rec.outTime) + ")";
+  var xb = b === null ? 1e9 : b;
+  for (var i = 0; i < (list || []).length; i++) {
+    var y = list[i];
+    if (y.id === x.id || y.status === ATT_EXIT.REJECTED) continue;
+    var ya = attToMin(y.out), yb = y.back ? attToMin(y.back) : 1e9;
+    if (a < yb && ya < xb) return y.status === ATT_EXIT.OPEN
+      ? "لديك خروج مفتوح منذ " + attFmt12(y.out) + " — سجّل رجوعك منه أولًا"
+      : "يتداخل مع خروج آخر مسجّل (" + attFmt12(y.out) + " – " + attFmt12(y.back) + ")";
+  }
+  return "";
+}
+
 function attMergeRules(r){
   var out = {}, k;
   for (k in ATT_DEFAULT_RULES) out[k] = ATT_DEFAULT_RULES[k];
@@ -139,11 +186,12 @@ function attIsAbsent(r){
 //   • غيره: لا يُحسب عليه تأخير، بل يُحسب نقص ساعات عمله عن المطلوب بنفس الفئات
 //   • من أغلق المحل (closer): يُلاحَظ إن أغلق قبل نهاية الدوام
 // records: [{date, emp, inTime, inStatus, outTime, outStatus, opener, closer, allowance, excuse, points, ...}]
+// exits (اختياري): أذونات الخروج المؤقت لنفس الشهر — انظر attExitIndex
 // ---------------------------------------------------------------------
-function attComputeMonth(records, rulesIn){
+function attComputeMonth(records, rulesIn, exits){
   var rules = attMergeRules(rulesIn);
   var start = attToMin(rules.work_start), end = attToMin(rules.work_end);
-  var t2Count = {}, allowUsed = {};
+  var t2Count = {}, allowUsed = {}, exIdx = attExitIndex(exits);
   var sorted = records.slice().sort(function(a, b){
     return a.date < b.date ? -1 : a.date > b.date ? 1 : (attToMin(a.inTime) || 0) - (attToMin(b.inTime) || 0);
   });
@@ -156,6 +204,9 @@ function attComputeMonth(records, rulesIn){
     r.inDiff = attTimeDiff(r.inTime, r.inReal);
     r.outDiff = attTimeDiff(r.outTime, r.outReal);
     r.bigDiff = Math.max(r.inDiff, r.outDiff) >= rules.diff_min;
+    var ex = exIdx[emp + "|" + r.date];
+    r.exits = ex ? ex.list : []; r.exitOk = ex ? ex.okMin : 0; r.exitBad = ex ? ex.badMin : 0;
+    r.exitPend = ex ? ex.pend : 0; r.exitOpen = ex ? ex.open : 0;
     if (r.inStatus === ATT_STATUS.ABSENT || r.inStatus === ATT_STATUS.REJECTED) {
       r.cat = r.inStatus === ATT_STATUS.REJECTED ? "حضور مرفوض" : "غياب";
       r.deduct = rules.absence_deduct;
@@ -169,7 +220,10 @@ function attComputeMonth(records, rulesIn){
     if (attIsTripRequest(r)) { r.cat = "طلب سفر عمل"; return; }
     var inMin = attToMin(r.inTime), outMin = attToMin(r.outTime);
     if (inMin === null) return;
-    if (outMin !== null) { r.workedMin = Math.max(0, outMin - inMin); r.shortMin = Math.max(0, r.reqMin - r.workedMin); }
+    // الخروج الموافق عليه يُنقص الساعات المطلوبة لذلك اليوم، والموافق والمرفوض كلاهما ليس وقت عمل
+    r.reqMin = Math.max(0, r.reqMin - r.exitOk);
+    if (outMin !== null) { r.workedMin = Math.max(0, outMin - inMin - r.exitOk - r.exitBad); r.shortMin = Math.max(0, r.reqMin - r.workedMin); }
+    if (r.exitOpen) r.flags.push("خروج مؤقت مفتوح — لم يسجّل رجوعه");
     if (r.closer && outMin !== null && outMin < end) r.flags.push("أغلق المحل قبل الموعد بـ " + (end - outMin) + " دقيقة");
     if (r.opener) {
       r.lateMin = Math.max(0, inMin - start);
@@ -228,7 +282,8 @@ function attComputeMonth(records, rulesIn){
   sorted.forEach(function(r){
     var s = summary[r.emp] || (summary[r.emp] = { emp: r.emp, present: 0, onTime: 0, t2: 0, t3: 0, t4: 0,
       allowance: 0, excuse: 0, absent: 0, absentExcused: 0, leave: 0, leaveDates: [], leavePending: 0, trip: 0, tripDates: [], tripPending: 0, closed: 0, closedDates: [], pending: 0, deduct: 0, points: 0, lateMin: 0, lostMin: 0,
-      workedMin: 0, reqMin: 0, shortDays: 0, openDays: 0, closeDays: 0, diffs: [] });
+      workedMin: 0, reqMin: 0, shortDays: 0, openDays: 0, closeDays: 0, diffs: [],
+      exitOkMin: 0, exitBadMin: 0, exitPending: 0, exitOpen: 0 });
     if (r.bigDiff) s.diffs.push({ date: r.date, inTime: r.inTime, inReal: r.inReal, inDiff: r.inDiff, outTime: r.outTime, outReal: r.outReal, outDiff: r.outDiff });
     if (r.inStatus === ATT_STATUS.PENDING || r.outStatus === ATT_STATUS.PENDING || r.pending) s.pending++;
     s.deduct += r.deduct || 0;
@@ -242,6 +297,7 @@ function attComputeMonth(records, rulesIn){
     if (attIsTripRequest(r)) { s.tripPending++; return; }
     if (!r.inTime) return;
     s.present++;
+    s.exitOkMin += r.exitOk || 0; s.exitBadMin += r.exitBad || 0; s.exitPending += r.exitPend || 0; s.exitOpen += r.exitOpen || 0;
     if (r.opener) s.openDays++;
     if (r.closer) s.closeDays++;
     if (r.workedMin !== null) { s.workedMin += r.workedMin; s.reqMin += r.reqMin; if (r.shortMin > rules.grace_min) s.shortDays++; }
@@ -284,5 +340,6 @@ function attDecideStatus(opts, rules){
 
 if (typeof module !== "undefined") module.exports = {
   ATT_DEFAULT_RULES: ATT_DEFAULT_RULES, ATT_STATUS: ATT_STATUS, attComputeMonth: attComputeMonth,
+  ATT_EXIT: ATT_EXIT, attExitIndex: attExitIndex, attExitCheck: attExitCheck,
   attDecideStatus: attDecideStatus, attDistance: attDistance, attIsLeaveRequest: attIsLeaveRequest, attIsTripRequest: attIsTripRequest, attTripGroup: attTripGroup, attRequestKind: attRequestKind, attParseDate: attParseDate, attIsWorkday: attIsWorkday, attHoursFor: attHoursFor, attTimeDiff: attTimeDiff, attMergeRules: attMergeRules, attToMin: attToMin
 };

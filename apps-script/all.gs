@@ -67,6 +67,53 @@ function attIsTripRequest(r){ return attRequestKind(r) === "trip"; }
 // رقم طلب السفر (يجمع كل أيام الطلب الواحد): "طلب سفر عمل #ab12 …"
 function attTripGroup(r){ var m = String(r.pending || "").match(/^طلب سفر عمل #(\w+)/); return m ? m[1] : ""; }
 
+// ---------------------------------------------------------------------
+// الخروج المؤقت أثناء الدوام (أذونات الخروج)
+//   • مفتوح: خرج ولم يسجّل رجوعه — لا يُحسب شيء حتى يُغلق
+//   • بانتظار: لا يغيّر شيئًا في الحساب حتى تقرر الإدارة
+//   • موافق: المدة بعذر — تُطرح من ساعات العمل ومن الساعات المطلوبة لذلك اليوم (لا نقص)
+//   • مرفوض: المدة تُطرح من ساعات العمل فقط — فتصير نقص ساعات عاديًا
+// exits: [{id, emp, date, out, back, dur, note, status, real, by, at, source}]
+// ---------------------------------------------------------------------
+var ATT_EXIT = { OPEN: "مفتوح", PENDING: "بانتظار", OK: "موافق", REJECTED: "مرفوض" };
+function attExitIndex(exits){
+  var idx = {};
+  (exits || []).forEach(function(x){
+    var k = x.emp + "|" + x.date;
+    var e = idx[k] || (idx[k] = { list: [], okMin: 0, badMin: 0, pendMin: 0, pend: 0, open: 0 });
+    e.list.push(x);
+    var d = Number(x.dur) || 0;
+    if (x.status === ATT_EXIT.OK) e.okMin += d;
+    else if (x.status === ATT_EXIT.REJECTED) e.badMin += d;
+    else if (x.status === ATT_EXIT.PENDING) { e.pendMin += d; e.pend++; }
+    else if (x.status === ATT_EXIT.OPEN) e.open++;
+  });
+  Object.keys(idx).forEach(function(k){ idx[k].list.sort(function(a, b){ return (attToMin(a.out) || 0) - (attToMin(b.out) || 0); }); });
+  return idx;
+}
+// يتحقق من خروج جديد أو معدَّل: بعد الحضور وقبل الانصراف في نفس اليوم، وبدون تداخل مع خروج آخر
+// rec: سجل اليوم، list: خروجات نفس الموظف في نفس اليوم، x: {id, out, back} (back فارغ = خروج مفتوح)
+// يرجع نص الخطأ أو "" إذا كان صحيحًا
+function attExitCheck(rec, list, x){
+  var a = attToMin(x.out), b = x.back ? attToMin(x.back) : null;
+  if (a === null) return "اختر وقت الخروج";
+  if (!rec || !rec.inTime) return "لا يوجد حضور مسجّل لهذا اليوم — الخروج المؤقت يكون بين الحضور والانصراف";
+  if (a < attToMin(rec.inTime)) return "وقت الخروج قبل وقت حضورك (" + attFmt12(rec.inTime) + ")";
+  if (b !== null && b <= a) return "وقت الرجوع لازم يكون بعد وقت الخروج";
+  var out = attToMin(rec.outTime);
+  if (out !== null && (b === null ? a >= out : b > out)) return "الخروج لازم يكون قبل وقت انصرافك (" + attFmt12(rec.outTime) + ")";
+  var xb = b === null ? 1e9 : b;
+  for (var i = 0; i < (list || []).length; i++) {
+    var y = list[i];
+    if (y.id === x.id || y.status === ATT_EXIT.REJECTED) continue;
+    var ya = attToMin(y.out), yb = y.back ? attToMin(y.back) : 1e9;
+    if (a < yb && ya < xb) return y.status === ATT_EXIT.OPEN
+      ? "لديك خروج مفتوح منذ " + attFmt12(y.out) + " — سجّل رجوعك منه أولًا"
+      : "يتداخل مع خروج آخر مسجّل (" + attFmt12(y.out) + " – " + attFmt12(y.back) + ")";
+  }
+  return "";
+}
+
 function attMergeRules(r){
   var out = {}, k;
   for (k in ATT_DEFAULT_RULES) out[k] = ATT_DEFAULT_RULES[k];
@@ -141,11 +188,12 @@ function attIsAbsent(r){
 //   • غيره: لا يُحسب عليه تأخير، بل يُحسب نقص ساعات عمله عن المطلوب بنفس الفئات
 //   • من أغلق المحل (closer): يُلاحَظ إن أغلق قبل نهاية الدوام
 // records: [{date, emp, inTime, inStatus, outTime, outStatus, opener, closer, allowance, excuse, points, ...}]
+// exits (اختياري): أذونات الخروج المؤقت لنفس الشهر — انظر attExitIndex
 // ---------------------------------------------------------------------
-function attComputeMonth(records, rulesIn){
+function attComputeMonth(records, rulesIn, exits){
   var rules = attMergeRules(rulesIn);
   var start = attToMin(rules.work_start), end = attToMin(rules.work_end);
-  var t2Count = {}, allowUsed = {};
+  var t2Count = {}, allowUsed = {}, exIdx = attExitIndex(exits);
   var sorted = records.slice().sort(function(a, b){
     return a.date < b.date ? -1 : a.date > b.date ? 1 : (attToMin(a.inTime) || 0) - (attToMin(b.inTime) || 0);
   });
@@ -158,6 +206,9 @@ function attComputeMonth(records, rulesIn){
     r.inDiff = attTimeDiff(r.inTime, r.inReal);
     r.outDiff = attTimeDiff(r.outTime, r.outReal);
     r.bigDiff = Math.max(r.inDiff, r.outDiff) >= rules.diff_min;
+    var ex = exIdx[emp + "|" + r.date];
+    r.exits = ex ? ex.list : []; r.exitOk = ex ? ex.okMin : 0; r.exitBad = ex ? ex.badMin : 0;
+    r.exitPend = ex ? ex.pend : 0; r.exitOpen = ex ? ex.open : 0;
     if (r.inStatus === ATT_STATUS.ABSENT || r.inStatus === ATT_STATUS.REJECTED) {
       r.cat = r.inStatus === ATT_STATUS.REJECTED ? "حضور مرفوض" : "غياب";
       r.deduct = rules.absence_deduct;
@@ -171,7 +222,10 @@ function attComputeMonth(records, rulesIn){
     if (attIsTripRequest(r)) { r.cat = "طلب سفر عمل"; return; }
     var inMin = attToMin(r.inTime), outMin = attToMin(r.outTime);
     if (inMin === null) return;
-    if (outMin !== null) { r.workedMin = Math.max(0, outMin - inMin); r.shortMin = Math.max(0, r.reqMin - r.workedMin); }
+    // الخروج الموافق عليه يُنقص الساعات المطلوبة لذلك اليوم، والموافق والمرفوض كلاهما ليس وقت عمل
+    r.reqMin = Math.max(0, r.reqMin - r.exitOk);
+    if (outMin !== null) { r.workedMin = Math.max(0, outMin - inMin - r.exitOk - r.exitBad); r.shortMin = Math.max(0, r.reqMin - r.workedMin); }
+    if (r.exitOpen) r.flags.push("خروج مؤقت مفتوح — لم يسجّل رجوعه");
     if (r.closer && outMin !== null && outMin < end) r.flags.push("أغلق المحل قبل الموعد بـ " + (end - outMin) + " دقيقة");
     if (r.opener) {
       r.lateMin = Math.max(0, inMin - start);
@@ -230,7 +284,8 @@ function attComputeMonth(records, rulesIn){
   sorted.forEach(function(r){
     var s = summary[r.emp] || (summary[r.emp] = { emp: r.emp, present: 0, onTime: 0, t2: 0, t3: 0, t4: 0,
       allowance: 0, excuse: 0, absent: 0, absentExcused: 0, leave: 0, leaveDates: [], leavePending: 0, trip: 0, tripDates: [], tripPending: 0, closed: 0, closedDates: [], pending: 0, deduct: 0, points: 0, lateMin: 0, lostMin: 0,
-      workedMin: 0, reqMin: 0, shortDays: 0, openDays: 0, closeDays: 0, diffs: [] });
+      workedMin: 0, reqMin: 0, shortDays: 0, openDays: 0, closeDays: 0, diffs: [],
+      exitOkMin: 0, exitBadMin: 0, exitPending: 0, exitOpen: 0 });
     if (r.bigDiff) s.diffs.push({ date: r.date, inTime: r.inTime, inReal: r.inReal, inDiff: r.inDiff, outTime: r.outTime, outReal: r.outReal, outDiff: r.outDiff });
     if (r.inStatus === ATT_STATUS.PENDING || r.outStatus === ATT_STATUS.PENDING || r.pending) s.pending++;
     s.deduct += r.deduct || 0;
@@ -244,6 +299,7 @@ function attComputeMonth(records, rulesIn){
     if (attIsTripRequest(r)) { s.tripPending++; return; }
     if (!r.inTime) return;
     s.present++;
+    s.exitOkMin += r.exitOk || 0; s.exitBadMin += r.exitBad || 0; s.exitPending += r.exitPend || 0; s.exitOpen += r.exitOpen || 0;
     if (r.opener) s.openDays++;
     if (r.closer) s.closeDays++;
     if (r.workedMin !== null) { s.workedMin += r.workedMin; s.reqMin += r.reqMin; if (r.shortMin > rules.grace_min) s.shortDays++; }
@@ -286,6 +342,7 @@ function attDecideStatus(opts, rules){
 
 if (typeof module !== "undefined") module.exports = {
   ATT_DEFAULT_RULES: ATT_DEFAULT_RULES, ATT_STATUS: ATT_STATUS, attComputeMonth: attComputeMonth,
+  ATT_EXIT: ATT_EXIT, attExitIndex: attExitIndex, attExitCheck: attExitCheck,
   attDecideStatus: attDecideStatus, attDistance: attDistance, attIsLeaveRequest: attIsLeaveRequest, attIsTripRequest: attIsTripRequest, attTripGroup: attTripGroup, attRequestKind: attRequestKind, attParseDate: attParseDate, attIsWorkday: attIsWorkday, attHoursFor: attHoursFor, attTimeDiff: attTimeDiff, attMergeRules: attMergeRules, attToMin: attToMin
 };
 
@@ -318,6 +375,14 @@ var KEYS = ["id","date","day","emp","inTime","inReal","inDist","inStatus","outTi
             "opener","allowance","excuse","lateMin","cat","deduct","points","stay","pending","note",
             "closer","worked","shortMin"];
 var BOOL_KEYS = ["opener","allowance","excuse","closer"];
+
+// ورقة «أذونات الخروج» — خروج مؤقت أثناء الدوام (عمود id مخفي للربط فقط)
+var SH_EXIT = "أذونات الخروج";
+var EXIT_COLS = ["id","الموظف","التاريخ","وقت الخروج","وقت الرجوع","المدة بالدقائق","الملاحظة","الحالة",
+                 "وقت الطلب الفعلي","من وافق","وقت الموافقة","المصدر"];
+var EXIT_KEYS = ["id","emp","date","out","back","dur","note","status","real","by","at","source"];
+var EXIT_TEXT_KEYS = ["date","out","back","real","at"];
+var EXIT_SRC_LIVE = "حي", EXIT_SRC_MANUAL = "يدوي";
 var SUMMARY_COL = COLS.length + 2; // ملخص الشهر يُكتب يسار الجدول بعمودين فاضيين
 
 // ---------------------------------------------------------------------
@@ -389,13 +454,18 @@ var API = {
     var now = nowParts_(), rules = getRules_();
     var mk = req.month || now.date.slice(0, 7);
     var all = readMonth_(mk);
-    var res = attComputeMonth(all.filter(function(r){ return r.emp === emp.name; }), rules);
+    var myExits = readExits_().filter(function(x){ return x.emp === emp.name; });
+    var monthExits = myExits.filter(function(x){ return attMonthKey(x.date) === mk; });
+    var res = attComputeMonth(all.filter(function(r){ return r.emp === emp.name; }), rules, monthExits);
     var today = res.records.filter(function(r){ return r.date === now.date; })[0] || null;
     var todays = all.filter(function(r){ return r.date === now.date; });
     return { emp: { id: emp.id, name: emp.name, hours: attHoursFor(emp.name, rules) }, now: now, rules: publicRules_(rules), today: today,
              openedBy: todays.filter(function(r){ return r.opener; }).map(function(r){ return r.emp; }),
              closedBy: todays.filter(function(r){ return r.closer; }).map(function(r){ return r.emp; }),
-             records: res.records, summary: res.summary[emp.name] || null, month: mk };
+             records: res.records, summary: res.summary[emp.name] || null, month: mk,
+             exits: monthExits.map(exitPublic_),
+             // أي خروج مفتوح (حتى من شهر سابق) يظهر للموظف ليسجّل رجوعه
+             openExits: myExits.filter(function(x){ return x.status === ATT_EXIT.OPEN; }).map(exitPublic_) };
   },
 
   emp_checkin: function(req){
@@ -426,6 +496,10 @@ var API = {
     if (!rec || !rec.inTime) throw new Error("لم يُسجَّل حضورك اليوم بعد");
     if (rec.outTime) throw new Error("تم تسجيل انصرافك اليوم من قبل");
     var requested = validTime_(req.time) || now.time;
+    // الانصراف لا يُغلق الخروج المفتوح — يبقى مفتوحًا حتى يسجّل الموظف رجوعه (ويظهر له تحذير)
+    var dayExits = readExits_().filter(function(x){ return x.emp === emp.name && x.date === now.date; });
+    exitsBeforeOut_(dayExits, requested);
+    var openExit = dayExits.filter(function(x){ return x.status === ATT_EXIT.OPEN; })[0] || null;
     var dist = locDistance_(req, rules);
     var d = attDecideStatus({ distance: dist, requested: requested, real: now.time }, rules);
     rec.outTime = requested; rec.outReal = now.time; rec.outDist = dist === null ? "" : dist; rec.outStatus = d.status;
@@ -438,7 +512,72 @@ var API = {
     rec.note = joinNote_(joinNote_(rec.note, req.note), now.lateNote);
     writeRecord_(rec);
     markDirty_(now.date.slice(0, 7));
-    return { status: d.status, reasons: d.reasons, distance: dist, time: requested };
+    return { status: d.status, reasons: d.reasons, distance: dist, time: requested, openExit: openExit ? exitPublic_(openExit) : null };
+  },
+
+  // ---------------- الخروج المؤقت ----------------
+  // خروج حي: يسجّل وقت الخروج الآن (قابل للتعديل، والوقت الفعلي يُحفظ معه) ويبقى «مفتوحًا» حتى يضغط «رجوع»
+  emp_exit_out: function(req){
+    var emp = authEmployee_(req), now = nowParts_();
+    var rec = readMonth_(now.date.slice(0, 7)).filter(function(r){ return r.emp === emp.name && r.date === now.date; })[0];
+    if (!rec || !rec.inTime) throw new Error("سجّل حضورك أولًا — الخروج المؤقت يكون بين الحضور والانصراف");
+    if (rec.outTime) throw new Error("تم تسجيل انصرافك اليوم — لإذن خروج سابق استخدم «إذن خروج (إدخال يدوي)»");
+    var t = validTime_(req.time) || now.time;
+    var dayExits = readExits_().filter(function(x){ return x.emp === emp.name && x.date === now.date; });
+    var err = attExitCheck(rec, dayExits, { id: "", out: t, back: "" });
+    if (err) throw new Error(err);
+    var x = { id: Utilities.getUuid().slice(0, 8), emp: emp.name, date: now.date, out: t, back: "", dur: "",
+              note: String(req.note || "").trim().slice(0, 200), status: ATT_EXIT.OPEN,
+              real: "خروج " + now.date + " " + now.time, by: "", at: "", source: EXIT_SRC_LIVE };
+    writeExit_(x);
+    return { exit: exitPublic_(x) };
+  },
+
+  // رجوع من خروج مفتوح (اليوم، أو خروج نسي الموظف إغلاقه في يوم سابق) — يصير الطلب «بانتظار» موافقة الإدارة
+  emp_exit_back: function(req){
+    var emp = authEmployee_(req), now = nowParts_();
+    var all = readExits_();
+    var x = all.filter(function(e){ return e.id === String(req.id || "") && e.emp === emp.name; })[0];
+    if (!x) throw new Error("الخروج غير موجود");
+    if (x.status !== ATT_EXIT.OPEN) throw new Error("تم تسجيل الرجوع لهذا الخروج من قبل");
+    var t = validTime_(req.time) || (x.date === now.date ? now.time : "");
+    if (!t) throw new Error("اختر وقت الرجوع");
+    var rec = readMonth_(attMonthKey(x.date)).filter(function(r){ return r.emp === emp.name && r.date === x.date; })[0];
+    var err = attExitCheck(rec, all.filter(function(e){ return e.emp === emp.name && e.date === x.date; }), { id: x.id, out: x.out, back: t });
+    if (err) throw new Error(err);
+    x.back = t; x.dur = attToMin(t) - attToMin(x.out); x.status = ATT_EXIT.PENDING;
+    x.real = joinNote_(x.real, "رجوع " + now.date + " " + now.time);
+    x.note = joinNote_(x.note, req.note);
+    writeExit_(x);
+    markDirty_(attMonthKey(x.date));
+    return { exit: exitPublic_(x) };
+  },
+
+  // إذن خروج بإدخال يدوي (اليوم أو أي يوم سابق): وقت الخروج + وقت الرجوع أو عدد الساعات — بانتظار موافقة الإدارة
+  emp_exit_add: function(req){
+    var emp = authEmployee_(req), now = nowParts_();
+    var date = String(req.date || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("اختر التاريخ");
+    if (date > now.date) throw new Error("لا يمكن تسجيل خروج ليوم لم يأتِ بعد");
+    var a = validTime_(req.out);
+    if (!a) throw new Error("اختر وقت الخروج");
+    var b = validTime_(req.back);
+    if (!b && Number(req.hours) > 0) {
+      var m = attToMin(a) + Math.round(Number(req.hours) * 60);
+      if (m >= 1440) throw new Error("المدة تتجاوز نهاية اليوم");
+      b = attFromMin(m);
+    }
+    if (!b) throw new Error("اختر وقت الرجوع أو عدد الساعات");
+    var rec = readMonth_(attMonthKey(date)).filter(function(r){ return r.emp === emp.name && r.date === date; })[0];
+    var all = readExits_();
+    var err = attExitCheck(rec, all.filter(function(e){ return e.emp === emp.name && e.date === date; }), { id: "", out: a, back: b });
+    if (err) throw new Error(err);
+    var x = { id: Utilities.getUuid().slice(0, 8), emp: emp.name, date: date, out: a, back: b, dur: attToMin(b) - attToMin(a),
+              note: String(req.note || "").trim().slice(0, 200), status: ATT_EXIT.PENDING,
+              real: "طلب " + now.date + " " + now.time, by: "", at: "", source: EXIT_SRC_MANUAL };
+    writeExit_(x);
+    markDirty_(attMonthKey(date));
+    return { exit: exitPublic_(x) };
   },
 
   // إضافة يوم سابق نسي الموظف تسجيله، أو طلب عطلة — كلاهما بانتظار موافقة الإدارة
@@ -464,6 +603,7 @@ var API = {
       var o = validTime_(req.outTime);
       if (!o) throw new Error("اختر وقت الانصراف");
       if (attToMin(o) <= attToMin(rec.inTime)) throw new Error("وقت الانصراف لازم يكون بعد وقت الحضور");
+      exitsBeforeOut_(readExits_().filter(function(x){ return x.emp === emp.name && x.date === date; }), o);
       rec.outTime = o; rec.outReal = ""; rec.outDist = ""; rec.outStatus = ATT_STATUS.PENDING; rec.closer = !!req.closer;
       var tag = "إضافة انصراف ليوم سابق (سُجّل يوم " + now.date + " " + now.time + ") — السبب: " + reason;
       rec.pending = rec.pending ? rec.pending + " | " + tag : tag;
@@ -538,14 +678,19 @@ var API = {
     var mk = req.month || nowParts_().date.slice(0, 7);
     if (isDirty_(mk)) recalcMonth_(mk);
     var rules = getRules_();
-    var res = attComputeMonth(readMonth_(mk), rules);
-    var devs = getDevices_();
     // «الإدارة» خارج كل تقارير الحضور والغياب والخصومات حتى لو وُجدت لهم سجلات قديمة
     var mgmt = {};
     getEmployees_().forEach(function(x){ if (!x.counted) mgmt[x.name] = true; });
+    var allExits = readExits_().filter(function(x){ return !mgmt[x.emp]; });
+    var monthExits = allExits.filter(function(x){ return attMonthKey(x.date) === mk; });
+    var res = attComputeMonth(readMonth_(mk), rules, monthExits);
+    var devs = getDevices_();
     var recs = res.records.filter(function(r){ return !mgmt[r.emp]; });
     var summ = {}; Object.keys(res.summary || {}).forEach(function(k){ if (!mgmt[k]) summ[k] = res.summary[k]; });
     return { month: mk, records: recs, summary: summ, rules: rules, canEditRoles: ROLE_EDITORS.indexOf(who) !== -1,
+             exits: monthExits.map(exitPublic_),
+             // أذونات الخروج المعلّقة والمفتوحة من كل الأشهر (الإدخال اليدوي بلا حد زمني للخلف)
+             exitsPending: allExits.filter(function(x){ return x.status === ATT_EXIT.PENDING || x.status === ATT_EXIT.OPEN; }).map(exitPublic_),
              employees: getEmployees_().map(function(x){
                return { id: x.id, name: x.name, hours: x.hours, active: x.active, role: x.role, counted: x.counted,
                         device: devs.some(function(d){ return String(d.empId) === String(x.id) && d.status === DEV_OK; }) }; }),
@@ -654,6 +799,23 @@ var API = {
     writeRecord_(rec);
     recalcMonth_(mk);
     log_(who, decisionLabel_(d), rec.emp + " — " + rec.date + ": " + before, describe_(rec), req.note || "");
+    return { ok: true };
+  },
+
+  // قرار الإدارة على إذن خروج: approve | reject (كل الحالات تحتاج موافقة، بما فيها طلبات الأدمن نفسه)
+  admin_exit_decide: function(req){
+    var who = authAdmin_(req), now = nowParts_();
+    var x = readExits_().filter(function(e){ return e.id === String(req.id || ""); })[0];
+    if (!x) throw new Error("الطلب غير موجود");
+    if (x.status === ATT_EXIT.OPEN) throw new Error("الخروج مفتوح — لم يسجّل الموظف رجوعه بعد، ولا يُحسب شيء حتى يُغلق");
+    if (x.status !== ATT_EXIT.PENDING) throw new Error("تمت معالجة هذا الطلب من قبل (" + x.status + ")");
+    if (req.decision !== "approve" && req.decision !== "reject") throw new Error("قرار غير معروف");
+    var ok = req.decision === "approve";
+    x.status = ok ? ATT_EXIT.OK : ATT_EXIT.REJECTED; x.by = who; x.at = now.date + " " + now.time;
+    writeExit_(x);
+    recalcMonth_(attMonthKey(x.date));
+    log_(who, ok ? "موافقة على خروج مؤقت" : "رفض خروج مؤقت", x.emp + " — " + x.date + ": " + x.out + " → " + x.back + " (" + x.dur + " د، " + x.source + ")",
+         ok ? "بعذر — يُنقص الساعات المطلوبة" : "يُحسب نقص ساعات", x.note || "");
     return { ok: true };
   },
 
@@ -951,7 +1113,7 @@ function writeRecord_(rec){
 function recalcMonth_(mk){
   PropertiesService.getScriptProperties().deleteProperty("dirty_" + mk);
   var sh = monthSheet_(mk, false); if (!sh) return;
-  var res = attComputeMonth(readMonth_(mk), getRules_());
+  var res = attComputeMonth(readMonth_(mk), getRules_(), readExits_().filter(function(x){ return attMonthKey(x.date) === mk; }));
   var byId = {}; res.records.forEach(function(r){ byId[r.id] = r; });
   var last = sh.getLastRow();
   if (last > 1) {
@@ -963,10 +1125,12 @@ function recalcMonth_(mk){
     sh.getRange(2, 1, last - 1, COLS.length).sort([{ column: 2, ascending: true }, { column: 4, ascending: true }]);
   }
   // ملخص الشهر
-  var head = ["الموظف","أيام الحضور","ساعات العمل","المطلوب","أيام فتح المحل","أيام الإغلاق","منتظم","16–30 د","31–60 د","أكثر من ساعة","سماح شهري","عذر طارئ","غياب","غياب بعذر","أيام العطل","سفر عمل","إغلاق الشركة","بانتظار الموافقة","مجموع الخصم (يوم)","النقاط","التقييم","فروق الوقت","ملاحظة للإدارة"];
+  var head = ["الموظف","أيام الحضور","ساعات العمل","المطلوب","أيام فتح المحل","أيام الإغلاق","منتظم","16–30 د","31–60 د","أكثر من ساعة","سماح شهري","عذر طارئ","غياب","غياب بعذر","أيام العطل","سفر عمل","إغلاق الشركة","بانتظار الموافقة","مجموع الخصم (يوم)","النقاط","التقييم","فروق الوقت","ملاحظة للإدارة",
+              "خروج مؤقت بعذر (د)","خروج مؤقت مرفوض (د)","خروج بانتظار/مفتوح"];
   var rows = Object.keys(res.summary).map(function(k){
     var s = res.summary[k];
-    return [s.emp, s.present, attFmtDur(s.workedMin), attFmtDur(s.reqMin), s.openDays, s.closeDays, s.onTime, s.t2, s.t3, s.t4, s.allowance, s.excuse, s.absent, s.absentExcused, s.leave, s.trip, s.closed, s.pending, s.deduct, s.points, s.rating, s.diffCount, s.diffAlert];
+    return [s.emp, s.present, attFmtDur(s.workedMin), attFmtDur(s.reqMin), s.openDays, s.closeDays, s.onTime, s.t2, s.t3, s.t4, s.allowance, s.excuse, s.absent, s.absentExcused, s.leave, s.trip, s.closed, s.pending, s.deduct, s.points, s.rating, s.diffCount, s.diffAlert,
+            s.exitOkMin, s.exitBadMin, s.exitPending + s.exitOpen];
   });
   sh.getRange(1, SUMMARY_COL, Math.max(sh.getMaxRows(), 2), head.length + 4).clearContent();
   sh.getRange(1, SUMMARY_COL, 1, head.length).setValues([head]).setFontWeight("bold").setBackground("#E10A1E").setFontColor("#FFFFFF");
@@ -976,6 +1140,58 @@ function recalcMonth_(mk){
   sh.getRange(fr, SUMMARY_COL, 1, 2).setValues([["التاريخ","ملاحظات اليوم"]]).setFontWeight("bold");
   if (res.dayFlags.length) sh.getRange(fr + 1, SUMMARY_COL, res.dayFlags.length, 2)
     .setValues(res.dayFlags.map(function(d){ return [d.date, d.flags.join(" | ")]; }));
+}
+
+// ---------------------------------------------------------------------
+// أذونات الخروج — ورقة واحدة لكل الأشهر
+// ---------------------------------------------------------------------
+function exitSheet_(){
+  var ss = ss_(), sh = ss.getSheetByName(SH_EXIT);
+  if (!sh) {
+    sh = ss.insertSheet(SH_EXIT);
+    sh.setRightToLeft(true);
+    sh.getRange(1, 1, 1, EXIT_COLS.length).setValues([EXIT_COLS]).setFontWeight("bold").setBackground("#1F3A5F").setFontColor("#FFFFFF");
+    sh.setFrozenRows(1);
+    sh.hideColumns(1);
+    sh.getRange("C:E").setNumberFormat("@"); sh.getRange("I:I").setNumberFormat("@"); sh.getRange("K:K").setNumberFormat("@");
+  }
+  return sh;
+}
+function readExits_(){
+  var sh = exitSheet_(), last = sh.getLastRow();
+  if (last < 2) return [];
+  // تُقرأ كما تظهر في الخلية (مثل أوراق الأشهر) لتجنب انحراف المنطقة الزمنية
+  return sh.getRange(2, 1, last - 1, EXIT_KEYS.length).getDisplayValues().map(function(r, i){
+    if (!String(r[0]).trim()) return null;
+    var o = { row: i + 2 };
+    EXIT_KEYS.forEach(function(k, j){ o[k] = String(r[j] == null ? "" : r[j]).trim(); });
+    o.out = validTime_(o.out) || ""; o.back = validTime_(o.back) || "";
+    o.dur = o.back ? Number(o.dur) || (attToMin(o.back) - attToMin(o.out)) : 0;
+    return o;
+  }).filter(function(o){ return o; });
+}
+function writeExit_(x){
+  var sh = exitSheet_();
+  var row = EXIT_KEYS.map(function(k){
+    var v = x[k];
+    if (v === undefined || v === null || v === "") return "";
+    return EXIT_TEXT_KEYS.indexOf(k) !== -1 ? "'" + v : v;
+  });
+  var rowNum = x.row || sh.getLastRow() + 1;
+  sh.getRange(rowNum, 1, 1, EXIT_KEYS.length).setValues([row]);
+  x.row = rowNum;
+}
+function exitPublic_(x){
+  var o = {}; EXIT_KEYS.forEach(function(k){ o[k] = x[k]; }); return o;
+}
+// الانصراف لازم يكون بعد كل خروج مسجّل في نفس اليوم (المرفوض لا يُحسب)
+function exitsBeforeOut_(dayExits, outTime){
+  var o = attToMin(outTime);
+  dayExits.forEach(function(x){
+    if (x.status === ATT_EXIT.REJECTED) return;
+    var end = attToMin(x.back || x.out);
+    if (end !== null && end > o) throw new Error("وقت الانصراف قبل " + (x.back ? "رجوعك من الخروج المؤقت (" + attFmt12(x.back) + ")" : "خروجك المؤقت المفتوح (" + attFmt12(x.out) + ")"));
+  });
 }
 
 // أيام العمل بين تاريخين (شاملة) مع التحقق من الحدود
@@ -1085,6 +1301,7 @@ function setup(){
     var l = ss.insertSheet(SH_LOG); l.setRightToLeft(true);
     l.getRange(1, 1, 1, 6).setValues([["التاريخ والوقت","من قام بالتعديل","نوع التعديل","القيمة القديمة","القيمة الجديدة","ملاحظة"]]).setFontWeight("bold");
   }
+  exitSheet_(); // «أذونات الخروج» (تُنشأ أيضًا تلقائيًا مع أول خروج)
   // مشغّل يومي لتسجيل الغياب الساعة 9 مساءً بتوقيت ليبيا
   var has = ScriptApp.getProjectTriggers().some(function(t){ return t.getHandlerFunction() === "markAbsences"; });
   if (!has) ScriptApp.newTrigger("markAbsences").timeBased().atHour(21).everyDays(1).inTimezone(TZ).create();

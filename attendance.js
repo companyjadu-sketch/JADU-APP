@@ -390,7 +390,11 @@ function openPunch(kind){
   const workedSoFar = !isIn && t && t.inTime ? Math.max(0, attToMin(nowHM()) - attToMin(t.inTime)) : null;
   const hour = new Date().getHours();
   const greet = isIn ? (hour < 12 ? "صباح الخير يا " : "أهلًا يا ") + name : "مساء الخير يا " + name;
+  // انصراف مع خروج مؤقت مفتوح: تحذير واضح — الانصراف لا يُغلق الخروج تلقائيًا
+  const openEx = !isIn && MY && (MY.openExits || []).find(x => x.date === todayStr());
   openSheet(`<h2>${esc(greet)}</h2>
+    ${openEx ? `<div class="att-alert warn" id="attOpenExWarn"><b>لديك خروج مؤقت مفتوح منذ ${esc(attFmt12(openEx.out))}</b>لم تسجّل رجوعك. تسجيل الانصراف لا يُغلق الخروج — يبقى مفتوحًا ولا يُحسب حتى تسجّل وقت رجوعك.
+      <div class="att-btns"><button type="button" class="att-btn main" id="attOpenExBack">تسجيل الرجوع أولًا</button></div></div>` : ""}
     <p>${isIn ? "هل تريد تسجيل حضورك الآن؟" : "هل تريد تسجيل انصرافك الآن؟"}</p>
     <div class="att-field"><label for="attTime">${isIn ? "وقت الحضور" : "وقت الانصراف"}</label>
       <input type="time" id="attTime" value="${nowHM()}" step="60">
@@ -457,6 +461,7 @@ function openPunch(kind){
     locPromise = prefetchLocation().then(showLoc);
   }
   startLoc();
+  if (openEx) $("#attOpenExBack").onclick = () => openExitLive("back", openEx);
   if (isIn) $("#attOpener").onchange = () => {
     const on = $("#attOpener").checked, al = $("#attAllow");
     al.disabled = on; if (on) al.checked = false;
@@ -494,7 +499,7 @@ function openPunch(kind){
       if ($("#view-att-emp").classList.contains("active")) renderEmployee();
     }
     LOC_CACHE = null;
-    const res = { time, distance: dist, reasons: [], status: ATT_STATUS.OK };
+    const res = { time, distance: dist, reasons: [], status: ATT_STATUS.OK, openExit: openEx || null };
     if (locDone && job.knownPending) { res.status = ATT_STATUS.PENDING; res.reasons = [loc ? "خارج النطاق (" + dist + " م)" : "لم يُسمح بتحديد الموقع"]; }
     showPunchResult(kind, res, true);
     if (!locDone) locPromise.then(l => {
@@ -519,6 +524,8 @@ function showPunchResult(kind, r, sending){
     html = `<div class="att-alert ok"><b>تم تسجيل ${word}</b>الساعة ${esc(attFmt12(r.time))}${r.distance !== null && r.distance !== undefined ? " — داخل نطاق المحل" : ""}.
       ${sending ? '<br><small style="opacity:.8">يُرسل للإدارة في الخلفية، ولو انقطع الإنترنت يُرسل تلقائيًا عند عودته.</small>' : ""}</div>`;
   }
+  if (kind === "out" && r.openExit) html += `<div class="att-alert warn"><b>الخروج المؤقت ما زال مفتوحًا</b>خرجت الساعة ${esc(attFmt12(r.openExit.out))} ولم تسجّل رجوعك.
+    لم يُغلق بالانصراف، ولا يُحسب حتى تسجّل وقت رجوعك من صفحة الحضور.</div>`;
   openSheet(html + '<div class="att-btns"><button class="att-btn main" id="attResOk">حسنًا</button></div>');
   $("#attResOk").onclick = closeSheet;
 }
@@ -561,7 +568,33 @@ function dayBits(r){
   if (r.workedMin !== null && r.workedMin !== undefined) b.push("عمل " + attFmtDur(r.workedMin) + " من " + fmtHours(r.reqMin));
   if (r.opener && r.lateMin) b.push("تأخير " + r.lateMin + " د");
   if (!r.opener && r.shortMin) b.push("نقص " + r.shortMin + " د");
+  if (r.exitOk) b.push("خروج بعذر " + r.exitOk + " د");
+  if (r.exitBad) b.push("خروج مرفوض " + r.exitBad + " د");
   return b;
+}
+
+// ---------------------------------------------------------------------
+// الخروج المؤقت — عرض مشترك للموظف والإدارة
+// ---------------------------------------------------------------------
+const EXIT_PILL = { "مفتوح": "warn", "بانتظار": "info", "موافق": "ok", "مرفوض": "bad" };
+const EXIT_WORD = { "مفتوح": "مفتوح — لم يُسجَّل الرجوع", "بانتظار": "بانتظار الموافقة", "موافق": "موافق (بعذر)", "مرفوض": "مرفوض (نقص ساعات)" };
+function exitPill(x){ return `<span class="att-pill ${EXIT_PILL[x.status] || "mute"}">${esc(EXIT_WORD[x.status] || x.status)}</span>`; }
+// "خروج 2:10 م – 3:05 م (55 د)"
+function exitSpan(x){ return "خروج " + attFmt12(x.out) + " – " + (x.back ? attFmt12(x.back) + " (" + x.dur + " د)" : "…"); }
+// وقت التسجيل الفعلي المحفوظ: "خروج 2026-12-01 14:05 | رجوع 2026-12-01 15:10" أو "طلب 2026-12-03 09:12"
+function exitReal(x){
+  const parts = [];
+  String(x.real || "").split(" | ").forEach(p => {
+    const m = p.match(/^(خروج|رجوع|طلب) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/); if (!m) return;
+    const when = (m[2] !== x.date ? dm(m[2]) + " " : "") + attFmt12(m[3]);
+    parts.push(m[1] === "طلب" ? "أُدخل يدويًا " + when : m[1] + " فعليًا " + when);
+  });
+  return parts.join("، ");
+}
+// ملاحظات اليوم كما يراها الموظف (الخروج المفتوح له تنبيه خاص فوق، فلا نكرره هنا)
+function empFlags(r){ return (r.flags || []).filter(f => !/^خروج مؤقت مفتوح/.test(f)); }
+function exitLines(list){
+  return (list || []).map(x => `<small class="att-exit-line">🚪 ${esc(exitSpan(x))} ${exitPill(x)}${x.note ? ` <span class="att-exit-note">${esc(x.note)}</span>` : ""}</small>`).join("");
 }
 
 function catPill(r){
@@ -596,16 +629,27 @@ function renderEmployee(syncing){
     const so = t.outTime ? t.workedMin : Math.max(0, attToMin(nowHM()) - attToMin(t.inTime));
     todayHtml = `<div class="att-row" style="border:none;padding:0"><div class="l"><b>حضور ${esc(attFmt12(t.inTime))}${t.outTime ? " · انصراف " + esc(attFmt12(t.outTime)) : ""}</b>
       <small>${t.opener ? "فتحت المحل · " : ""}${t.closer ? "أغلقت المحل · " : ""}${t.outTime ? "عملت " : "عملت حتى الآن "}${attFmtDur(so)} من ${fmtHours(hrs * 60)}</small>
-      ${t.flags && t.flags.length ? `<small style="color:#FFC94D">${esc(t.flags.join("، "))}</small>` : ""}
+      ${empFlags(t).length ? `<small style="color:#FFC94D">${esc(empFlags(t).join("، "))}</small>` : ""}
       ${t.pending ? `<small>${esc(t.pending)}</small>` : ""}</div><div class="r">${t.outTime ? catPill(t) : ""}</div></div>`;
   }
+  // الخروج المؤقت: اليوم «خروج مؤقت» ← ثم «رجوع»، وأي خروج بقي مفتوحًا يظهر في الأعلى لتسجيل رجوعه
+  const today = todayStr();
+  const openExits = MY.openExits || [];
+  const openToday = t && t.inTime && !t.outTime ? openExits.find(x => x.date === today) : null;
+  const todayExits = (MY.exits || []).filter(x => x.date === today);
   if (t && t.inTime) todayHtml += `
-      ${!t.outTime ? '<div class="att-btns"><button class="att-btn main" id="attDoOut">تسجيل الانصراف</button></div>' : ""}`;
+      ${todayExits.length ? `<div class="att-exit-today">${exitLines(todayExits)}</div>` : ""}
+      ${openToday ? `<div class="att-alert warn" style="margin:10px 0 0;padding:10px;font-size:12.5px"><b>أنت في خروج مؤقت منذ ${esc(attFmt12(openToday.out))}</b>اضغط «رجوع» عند عودتك.</div>` : ""}
+      ${!t.outTime ? `<div class="att-btns">${openToday
+        ? `<button class="att-btn main" data-exback="${esc(openToday.id)}">رجوع</button><button class="att-btn" id="attDoOut">تسجيل الانصراف</button>`
+        : `<button class="att-btn main" id="attDoOut">تسجيل الانصراف</button><button class="att-btn" id="attDoExit">🚪 خروج مؤقت</button>`}</div>` : ""}`;
+  const staleOpen = openExits.filter(x => x !== openToday);
   const rows = MY.records.slice().reverse().map(r => `
     <div class="att-row"><div class="l"><b>${esc(shortDate(r.date))}</b>
       <small>${r.inTime ? `<span class="times">${esc(attFmt12(r.inTime))}${r.outTime ? " – " + esc(attFmt12(r.outTime)) : ""}</span>` : ""}
       ${r.inDiff ? " · سُجّل فعليًا " + esc(attFmt12(r.inReal)) : ""}${dayBits(r).length ? " · " + esc(dayBits(r).join(" · ")) : ""}${r.deduct ? " · خصم " + fmtDays(r.deduct) + " يوم" : ""}${r.points ? " · +" + r.points + " نقطة" : ""}</small>
-      ${r.flags && r.flags.length ? `<small style="color:#FFC94D">${esc(r.flags.join("، "))}</small>` : ""}
+      ${exitLines(r.exits)}
+      ${empFlags(r).length ? `<small style="color:#FFC94D">${esc(empFlags(r).join("، "))}</small>` : ""}
       ${r.pending ? `<small style="color:#9DB8FF">${esc(prettyReq(r.pending))}</small>` : ""}
       ${r.inTime ? `<button class="att-link" data-edit="${esc(r.id)}">طلب تعديل الوقت</button>` : ""}${r.inTime && !r.outTime && r.date < todayStr() && r.inStatus !== ATT_STATUS.REJECTED ? ` <button class="att-link" data-addout="${esc(r.date)}">أضف وقت الانصراف</button>` : ""}</div>
       <div class="r">${catPill(r)}</div></div>`).join("");
@@ -615,6 +659,8 @@ function renderEmployee(syncing){
     ${syncing ? '<div class="att-hint" style="margin:-6px 0 10px"><span class="spinner"></span> جارِ التحديث…</div>' : ""}
     ${me.pending ? `<div class="att-alert warn" style="padding:10px;font-size:12.5px">طلب تغيير الاسم إلى ${esc(me.pending)} بانتظار موافقة الإدارة.</div>` : ""}
     ${rangeGroups(MY.records.filter(r => r.inStatus === ATT_STATUS.CLOSED && r.date > todayStr())).map(g => `<div class="att-alert info" style="padding:10px;font-size:12.5px"><strong>الشركة مغلقة ${esc(rangeText(g.dates))}</strong>${esc(g.note.replace(/^إغلاق الشركة — /, "السبب: "))}</div>`).join("")}
+    ${staleOpen.map(x => `<div class="att-alert warn" style="padding:10px;font-size:12.5px"><b>خروج مؤقت مفتوح — ${esc(shortDate(x.date))}</b>خرجت الساعة ${esc(attFmt12(x.out))} ولم تسجّل رجوعك. لا يُحسب هذا الخروج حتى تسجّل وقت الرجوع.
+      <div class="att-btns"><button class="att-btn main" data-exback="${esc(x.id)}">تسجيل وقت الرجوع</button></div></div>`).join("")}
     <div class="att-box"><h3>اليوم <span class="sub">${esc(shortDate(todayStr()))}</span></h3>${todayHtml}</div>
     <div class="att-stats">
       <div class="att-stat"><span class="k">خصم الشهر</span><span class="v">${fmtDays(s.deduct)} <small>يوم</small></span></div>
@@ -623,14 +669,18 @@ function renderEmployee(syncing){
       <div class="att-stat"><span class="k">أيام العطل</span><span class="v">${s.leave || 0}${s.leavePending ? ` <small>+${s.leavePending} طلب</small>` : ""}</span></div>
       ${s.trip || s.tripPending ? `<div class="att-stat"><span class="k">أيام سفر العمل</span><span class="v">${s.trip || 0}${s.tripPending ? ` <small>+${s.tripPending} بانتظار الموافقة</small>` : ""}</span></div>` : ""}
       ${s.closed ? `<div class="att-stat"><span class="k">إغلاق الشركة</span><span class="v">${s.closed} <small>أيام</small></span></div>` : ""}
+      ${s.exitOkMin || s.exitPending || s.exitOpen ? `<div class="att-stat"><span class="k">خروج مؤقت بعذر</span><span class="v">${attFmtDur(s.exitOkMin || 0)}${s.exitPending || s.exitOpen ? ` <small>+${(s.exitPending || 0) + (s.exitOpen || 0)} بانتظار</small>` : ""}</span></div>` : ""}
     </div>
-    <div class="att-btns" style="margin:-4px 0 14px"><button class="att-btn" id="attAddDay">➕ نسيت التسجيل في يوم سابق</button><button class="att-btn" id="attAddLeave">🌴 طلب عطلة</button><button class="att-btn" id="attAddTrip">✈️ سفر عمل</button></div>
+    <div class="att-btns" style="margin:-4px 0 14px"><button class="att-btn" id="attAddDay">➕ نسيت التسجيل في يوم سابق</button><button class="att-btn" id="attAddLeave">🌴 طلب عطلة</button><button class="att-btn" id="attAddTrip">✈️ سفر عمل</button><button class="att-btn" id="attAddExit">🚪 إذن خروج</button></div>
     <div class="att-box"><h3>سجل الشهر</h3>${rows || '<div class="att-empty">لا توجد سجلات بعد</div>'}</div>`;
   $("#attAddDay").onclick = () => openAddDay("work");
   $("#attAddLeave").onclick = () => openAddDay("leave");
   $("#attAddTrip").onclick = () => openRangeSheet("trip");
+  $("#attAddExit").onclick = () => openExitManual();
   $("#attDoIn") && ($("#attDoIn").onclick = openCheckIn);
   $("#attDoOut") && ($("#attDoOut").onclick = openCheckOut);
+  $("#attDoExit") && ($("#attDoExit").onclick = () => openExitLive("out"));
+  body.querySelectorAll("[data-exback]").forEach(b => b.onclick = () => openExitLive("back", openExits.find(x => x.id === b.dataset.exback)));
   $("#attNotMe").onclick = async () => { await askIdentity(true); renderEmployee(); };
   body.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => openEditRequest(MY.records.find(r => r.id === b.dataset.edit)));
   body.querySelectorAll("[data-addout]").forEach(b => b.onclick = () => openAddDay("work", { date: b.dataset.addout, part: "out" }));
@@ -808,6 +858,114 @@ function openEditRequest(r){
   };
 }
 
+// خروج مؤقت حي، أو الرجوع منه (اليوم أو خروج بقي مفتوحًا من يوم سابق)
+// الوقت الحالي مكتوب ويمكن تعديله، ووقت التسجيل الفعلي يُحفظ معه دائمًا
+function openExitLive(kind, x){
+  const isOut = kind === "out", today = todayStr();
+  if (!isOut && !x) return;
+  const past = !isOut && x.date !== today;
+  const dayRec = !isOut ? MY.records.find(r => r.date === x.date) : null;
+  const def = past ? normTime(dayRec && dayRec.outTime) : nowHM();
+  openSheet(`<h2>${isOut ? "خروج مؤقت" : "رجوع من الخروج"}</h2>
+    <p>${isOut ? "سجّل وقت خروجك، وعند عودتك اضغط «رجوع». المدة تُحسب تلقائيًا، ولا تُعتمد إلا بموافقة الإدارة."
+      : past ? `خروجك يوم ${esc(shortDate(x.date))} الساعة ${esc(attFmt12(x.out))} بقي مفتوحًا. اختر وقت رجوعك ذلك اليوم.`
+      : `خرجت الساعة ${esc(attFmt12(x.out))}. سجّل وقت رجوعك.`}</p>
+    <div class="att-field"><label for="attExTime">${isOut ? "وقت الخروج" : "وقت الرجوع"}</label>
+      <input type="time" id="attExTime" value="${esc(def)}" step="60">
+      <div class="att-hint">${past ? "" : "الوقت الحالي مكتوب تلقائيًا، ويمكنك تعديله. "}وقت التسجيل الفعلي يُحفظ معه ويظهر للإدارة.</div></div>
+    ${isOut ? "" : '<div class="att-hint" id="attExDur" style="margin:-6px 0 12px"></div>'}
+    <div class="att-field"><label for="attExNote">ملاحظة (اختياري)</label><input type="text" id="attExNote" maxlength="200" placeholder="${isOut ? "مثال: مراجعة طبية، أو مشوار للشركة" : "اختياري"}"></div>
+    <div class="msg" id="attExMsg"></div>
+    <div class="att-btns"><button class="att-btn main" id="attExOk">${isOut ? "تسجيل الخروج" : "تسجيل الرجوع"}</button><button class="att-btn" id="attExCancel">إلغاء</button></div>`);
+  const dur = () => {
+    const el = $("#attExDur"); if (!el) return;
+    const b = attToMin(normTime($("#attExTime").value)), a = attToMin(x.out);
+    el.textContent = b !== null && b > a ? "المدة: " + (b - a) + " دقيقة (" + attFmtDur(b - a) + " ساعة)" : "";
+  };
+  if (!isOut) { $("#attExTime").oninput = dur; dur(); }
+  $("#attExCancel").onclick = closeSheet;
+  $("#attExOk").onclick = async () => {
+    const msg = $("#attExMsg"), time = normTime($("#attExTime").value), note = $("#attExNote").value.trim();
+    const err = t => { msg.textContent = t; msg.className = "msg err"; };
+    if (!time) return err(isOut ? "اختر وقت الخروج" : "اختر وقت الرجوع");
+    if (!isOut && attToMin(time) <= attToMin(x.out)) return err("وقت الرجوع لازم يكون بعد وقت الخروج (" + attFmt12(x.out) + ")");
+    $("#attExOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
+    try {
+      const r = await call(isOut ? "emp_exit_out" : "emp_exit_back", isOut ? { time, note } : { id: x.id, time, note });
+      closeSheet();
+      alertMsg(isOut ? `تم تسجيل خروجك الساعة ${attFmt12(r.exit.out)}. اضغط «رجوع» عند عودتك.`
+                     : `تم تسجيل رجوعك الساعة ${attFmt12(r.exit.back)} — مدة الخروج ${r.exit.dur} دقيقة. أُرسل للإدارة للموافقة.`, "تم");
+      await refreshMe(); renderEmployee();
+    } catch (e) { err(e.message); $("#attExOk").disabled = false; }
+  };
+}
+
+// إذن خروج بإدخال يدوي: اليوم أو أي يوم سابق — وقت الخروج ووقت الرجوع (أو عدد الساعات)
+function openExitManual(){
+  const today = todayStr();
+  const dateStyle = "font-family:'IBM Plex Mono',monospace;direction:ltr;text-align:center;color-scheme:dark";
+  openSheet(`<h2>إذن خروج</h2>
+    <p>إذا خرجت أثناء الدوام (اليوم أو في يوم سابق) ولم تسجّله في وقته، سجّله هنا. يجب أن يكون بين حضورك وانصرافك في ذلك اليوم، ولا يُعتمد إلا بموافقة الإدارة.</p>
+    <div class="att-field"><label for="attXmDate">التاريخ</label><input type="date" id="attXmDate" value="${today}" max="${today}" style="${dateStyle}"></div>
+    <div class="att-hint" id="attXmDay" style="margin:-8px 0 12px"></div>
+    <div class="att-field"><label>كيف تحدد المدة؟</label>
+      <div class="att-seg" id="attXmMode"><button type="button" data-m="back">وقت الرجوع</button><button type="button" data-m="hours">عدد الساعات</button></div></div>
+    <div class="att-grid2"><div class="att-field"><label for="attXmOut">وقت الخروج</label><input type="time" id="attXmOut" value=""></div>
+      <div class="att-field" id="attXmBackBox"><label for="attXmBack">وقت الرجوع</label><input type="time" id="attXmBack" value=""></div>
+      <div class="att-field" id="attXmHrsBox"><label for="attXmHrs">عدد الساعات</label><input type="number" id="attXmHrs" min="0.25" max="12" step="0.25" value="1"></div></div>
+    <div class="att-hint" id="attXmInfo" style="margin:-8px 0 12px"></div>
+    <div class="att-field"><label for="attXmNote">الملاحظة (اختياري)</label><input type="text" id="attXmNote" maxlength="200" placeholder="مثال: مراجعة طبية"></div>
+    <div class="msg" id="attXmMsg"></div>
+    <div class="att-btns"><button class="att-btn main" id="attXmOk">إرسال للإدارة</button><button class="att-btn" id="attXmCancel">إلغاء</button></div>`);
+  let mode = "back";
+  const setMode = m => {
+    mode = m;
+    $("#attXmMode").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.m === m));
+    $("#attXmBackBox").style.display = m === "back" ? "" : "none";
+    $("#attXmHrsBox").style.display = m === "hours" ? "" : "none";
+    info();
+  };
+  // وقت الرجوع المحسوب (من وقت الرجوع أو من عدد الساعات)
+  const backTime = () => {
+    const a = attToMin(normTime($("#attXmOut").value)); if (a === null) return "";
+    if (mode === "back") return normTime($("#attXmBack").value);
+    const h = Number($("#attXmHrs").value); if (!(h > 0)) return "";
+    const m = a + Math.round(h * 60); return m < 1440 ? attFromMin(m) : "";
+  };
+  const dayRec = () => (MY.records || []).find(r => r.date === $("#attXmDate").value);
+  const info = () => {
+    const v = $("#attXmDate").value, el = $("#attXmDay"), r = dayRec();
+    el.textContent = !v ? "" : attDayName(v) + (r && r.inTime ? " — حضور " + attFmt12(r.inTime) + (r.outTime ? " · انصراف " + attFmt12(r.outTime) : " · لم يُسجَّل الانصراف")
+      : v.slice(0, 7) === (MY.month || today.slice(0, 7)) ? " — لا يوجد حضور مسجّل لهذا اليوم" : "");
+    const a = normTime($("#attXmOut").value), b = backTime(), inf = $("#attXmInfo");
+    inf.textContent = a && b && attToMin(b) > attToMin(a) ? "من " + attFmt12(a) + " إلى " + attFmt12(b) + " — " + (attToMin(b) - attToMin(a)) + " دقيقة" : "";
+  };
+  $("#attXmMode").querySelectorAll("button").forEach(b => b.onclick = () => setMode(b.dataset.m));
+  ["attXmDate", "attXmOut", "attXmBack", "attXmHrs"].forEach(id => { $("#" + id).oninput = info; $("#" + id).onchange = info; });
+  setMode("back");
+  $("#attXmCancel").onclick = closeSheet;
+  $("#attXmOk").onclick = async () => {
+    const msg = $("#attXmMsg"), date = $("#attXmDate").value, out = normTime($("#attXmOut").value), back = backTime();
+    const err = t => { msg.textContent = t; msg.className = "msg err"; };
+    if (!date) return err("اختر التاريخ");
+    if (date > today) return err("لا يمكن تسجيل خروج ليوم لم يأتِ بعد");
+    if (!out) return err("اختر وقت الخروج");
+    if (!back) return err(mode === "back" ? "اختر وقت الرجوع" : "اكتب عدد الساعات");
+    // تحقق مبكر إذا كان اليوم ضمن الشهر المعروض (والخادم يتحقق دائمًا)
+    const r = dayRec();
+    if (r) { const e = attExitCheck(r, r.exits || [], { id: "", out, back }); if (e) return err(e); }
+    const payload = { date, out, note: $("#attXmNote").value.trim() };
+    if (mode === "back") payload.back = back; else payload.hours = Number($("#attXmHrs").value);
+    $("#attXmOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
+    try {
+      const res = await call("emp_exit_add", payload);
+      closeSheet();
+      alertMsg(`تم إرسال إذن الخروج للإدارة (${shortDate(date)}، ${attFmt12(res.exit.out)} – ${attFmt12(res.exit.back)}، ${res.exit.dur} دقيقة). يُعتمد بعد موافقتها.`, "تم الإرسال");
+      refreshMe().then(() => renderEmployee()).catch(() => {});
+    } catch (e) { err(e.message); $("#attXmOk").disabled = false; }
+  };
+}
+
 // مراقبة دخول الموظف لشاشة الأصناف (بعد إدخال الرمز المشترك)
 const empView = $("#view-employee");
 let empWasActive = false;
@@ -843,7 +1001,7 @@ async function refreshAdminBadge(){
   try {
     const d = await call("admin_month", {});
     ADM = d; lsSet(LS_ADM, d);
-    const n = pendingItems(d.records).length + (d.deviceRequests || []).length, b = $("#attPendingBadge");
+    const n = pendingItems(d.records).length + (d.deviceRequests || []).length + (d.exitsPending || []).length, b = $("#attPendingBadge");
     if (b) { b.textContent = n; b.style.display = n ? "" : "none"; }
   } catch (e) {}
 }
@@ -863,7 +1021,20 @@ function renderAdmin(syncing){
   const months = d.months.indexOf(d.month) === -1 ? [d.month].concat(d.months) : d.months;
   const pend = pendingItems(d.records);
   const devReq = d.deviceRequests || [];
-  const pendCount = pend.length + devReq.length;
+  // أذونات الخروج المعلّقة (بانتظار) والمفتوحة — من كل الأشهر، الأقدم أولًا
+  const exPend = (d.exitsPending || []).slice().sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : attToMin(a.out) - attToMin(b.out));
+  const pendCount = pend.length + devReq.length + exPend.length;
+  const exHtml = exPend.map(x => {
+    const open = x.status === ATT_EXIT.OPEN;
+    const sub = [shortDate(x.date) + (x.date.slice(0, 7) !== d.month ? " (" + attMonthTitle(x.date.slice(0, 7)) + ")" : ""),
+      open ? "خرج " + attFmt12(x.out) + " ولم يسجّل رجوعه" : "من " + attFmt12(x.out) + " إلى " + attFmt12(x.back),
+      x.source === "يدوي" ? "إدخال يدوي" : "تسجيل حي", exitReal(x), x.note ? "ملاحظة: " + x.note : ""].filter(Boolean).join(" · ");
+    return `<div class="att-row" style="display:block"><div class="l"><b>${esc(x.emp)} — ${open ? "خروج مفتوح" : "خروج مؤقت " + x.dur + " دقيقة"}</b><small>${esc(sub)}</small></div>
+      ${open ? '<div class="att-hint" style="margin-top:6px">مفتوح — لا يُحسب شيء حتى يسجّل الموظف رجوعه، وبعدها يظهر هنا للموافقة.</div>'
+        : `<div class="att-btns"><button class="att-btn ok" data-exdec="approve" data-exid="${esc(x.id)}">موافقة</button><button class="att-btn bad" data-exdec="reject" data-exid="${esc(x.id)}">رفض</button></div>`}</div>`;
+  }).join("");
+  const exBox = exHtml ? `<div class="att-box"><h3>أذونات الخروج المعلّقة <span class="sub">${exPend.length}</span></h3>${exHtml}</div>` : "";
+  const monthExits = (d.exits || []).slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : attToMin(b.out) - attToMin(a.out));
   const b = $("#attPendingBadge"); if (b && d.month === d.now.date.slice(0, 7)) { b.textContent = pendCount; b.style.display = pendCount ? "" : "none"; }
   const devHtml = devReq.map(x => `<div class="att-row" style="display:block"><div class="l"><b>${esc(x.current ? "تغيير اسم هاتف: " + x.current + " ← " + x.name : "هاتف جديد باسم " + x.name)}</b>
     <small>${esc((x.reason || "") + (x.at ? " · " + x.at : ""))}</small></div>
@@ -900,7 +1071,12 @@ function renderAdmin(syncing){
 
   // محتوى كل قسم — يُعرض في شاشة مستقلة عند الضغط على أمره في القائمة
   ADM_PARTS = { devReq, rules,
-    pending: `<div class="att-box">${devHtml + pendHtml || '<div class="att-empty" style="padding:6px">لا توجد طلبات معلّقة</div>'}</div>`,
+    pending: (devHtml + pendHtml || !exBox ? `<div class="att-box">${devHtml + pendHtml || '<div class="att-empty" style="padding:6px">لا توجد طلبات معلّقة</div>'}</div>` : "") + exBox,
+    exits: exBox + `<div class="att-box"><h3>أذونات الخروج هذا الشهر <span class="sub">${monthExits.length}</span></h3>
+      ${monthExits.map(x => `<div class="att-row" data-person="${esc(x.emp)}" style="cursor:pointer"><div class="l"><b>${esc(x.emp)} — ${esc(shortDate(x.date))}</b>
+        <small>${esc(exitSpan(x))} · ${esc(x.source === "يدوي" ? "إدخال يدوي" : "تسجيل حي")}${x.note ? " · " + esc(x.note) : ""}</small>
+        ${exitReal(x) ? `<small>${esc(exitReal(x))}</small>` : ""}${x.by ? `<small>القرار: ${esc(x.by)} · ${esc(x.at)}</small>` : ""}</div>
+        <div class="r">${exitPill(x)}</div></div>`).join("") || '<div class="att-empty" style="padding:6px">لا توجد أذونات خروج هذا الشهر</div>'}</div>`,
     notes: `<div class="att-box">${alerts.map(s => `<div class="att-row" style="display:block" data-person="${esc(s.emp)}"><div class="l"><b>${esc(s.emp)}</b><small>${esc(s.diffAlert)}</small>
       ${s.diffs.map(x => `<small>• ${esc(shortDate(x.date))}: ${esc(x.inDiff >= x.outDiff ? timePair("حضور", x.inTime, x.inReal) : timePair("انصراف", x.outTime, x.outReal))}</small>`).join("")}</div></div>`).join("") || '<div class="att-empty" style="padding:6px">لا توجد ملاحظات</div>'}</div>`,
     shop: `<div class="att-box">${dayFl.slice().reverse().map(x => `<div class="att-row"><div class="l"><b>${esc(shortDate(x.date))}</b>${x.flags.map(f => `<small>• ${esc(f)}</small>`).join("")}</div></div>`).join("") || '<div class="att-empty" style="padding:6px">لا توجد ملاحظات على فتح وإغلاق المحل</div>'}</div>`,
@@ -927,6 +1103,7 @@ function renderAdmin(syncing){
     ${quick ? `<div class="att-box att-quick-box"><h3>خصومات الشهر <span class="sub">اضغط على الموظف لسجله</span></h3>${quick}</div>` : ""}
     <div class="list">
       ${cmd("pending", ICON.clock, "بانتظار الموافقة", pendCount ? "طلبات تحتاج قرارك" : "لا توجد طلبات معلّقة", pendCount)}
+      ${cmd("exits", ICON.log, "أذونات الخروج", exPend.length ? "خروج مؤقت ينتظر قرارك أو لم يُغلق" : "الخروج المؤقت أثناء الدوام هذا الشهر: " + monthExits.length, exPend.length)}
       ${cmd("eval", ICON.users, "تقييم الموظفين", "الخصم، التأخير، الغياب والنقاط لكل موظف")}
       ${cmd("grid", ICON.sheet, "الحضور اليومي", "جدول أيام الشهر لكل الموظفين")}
       ${alerts.length ? cmd("notes", ICON.pin, "ملاحظات للتفحص", "فرق بين الوقت المختار ووقت التسجيل الفعلي", alerts.length, "warn") : ""}
@@ -954,7 +1131,7 @@ function renderAdmin(syncing){
 // أقسام الإدارة: كل أمر في القائمة يفتح شاشة تفاصيله (وزر الرجوع يعيدك للقائمة)
 // ---------------------------------------------------------------------
 let ADM_PARTS = null, SEC = null;
-const SEC_TITLES = { pending: "بانتظار الموافقة", eval: "تقييم الموظفين", grid: "الحضور اليومي", notes: "ملاحظات للتفحص", shop: "فتح وإغلاق المحل", spans: "إغلاق الشركة وسفر العمل" };
+const SEC_TITLES = { pending: "بانتظار الموافقة", exits: "أذونات الخروج", eval: "تقييم الموظفين", grid: "الحضور اليومي", notes: "ملاحظات للتفحص", shop: "فتح وإغلاق المحل", spans: "إغلاق الشركة وسفر العمل" };
 function openSection(key){ SEC = key; showView("att-sec"); renderSection(); }
 function renderSection(){
   const body = $("#attSecBody");
@@ -979,6 +1156,7 @@ function bindAdmin(body){
     el.onclick = go; el.onkeydown = e => { if (e.key === "Enter") go(); };
   });
   body.querySelectorAll("[data-dec]").forEach(btn => btn.onclick = () => decide(btn.dataset.id, btn.dataset.dec));
+  body.querySelectorAll("[data-exdec]").forEach(btn => btn.onclick = () => decideExit(btn.dataset.exid, btn.dataset.exdec));
   body.querySelectorAll("[data-dev]").forEach(btn => btn.onclick = async () => {
     const x = devReq.find(v => v.deviceId === btn.dataset.devid && String(v.empId) === btn.dataset.emp);
     const ok = btn.dataset.dev === "approve";
@@ -1006,7 +1184,7 @@ function cellInfo(r, rules){
   else if (r.inStatus === ATT_STATUS.TRIP) { cls = "tr"; txt = "س"; }
   else if (attIsTripRequest(r)) { cls = "pend"; txt = "س؟"; }
   else if (r.inStatus === ATT_STATUS.CLOSED) { cls = "cl"; txt = "م"; }
-  else if (r.inStatus === ATT_STATUS.PENDING || r.outStatus === ATT_STATUS.PENDING || r.pending) { cls = "pend"; txt = lost ? lost : "؟"; }
+  else if (r.inStatus === ATT_STATUS.PENDING || r.outStatus === ATT_STATUS.PENDING || r.pending || r.exitPend || r.exitOpen) { cls = "pend"; txt = lost ? lost : "؟"; }
   else if (r.inStatus === ATT_STATUS.ABSENT || r.inStatus === ATT_STATUS.REJECTED) { cls = "bad"; txt = "غ"; }
   else if (r.inStatus === ATT_STATUS.ABSENT_EXCUSED) { cls = "ex"; txt = "غ"; }
   else if (r.cat === "سماح شهري" || r.cat === "عذر طارئ") { cls = "ex"; txt = lost || "✓"; }
@@ -1071,6 +1249,17 @@ async function decide(id, decision, note){
   catch (e) { alertMsg(e.message); }
 }
 
+// قرار الإدارة على إذن خروج (طلبات الأدمن نفسه تمر بنفس الموافقة)
+async function decideExit(id, decision){
+  const x = (ADM.exitsPending || []).find(e => e.id === id); if (!x) return;
+  const ok = decision === "approve";
+  const what = `${ok ? "الموافقة على" : "رفض"} خروج ${x.emp} — ${shortDate(x.date)} (${attFmt12(x.out)} – ${attFmt12(x.back)}، ${x.dur} دقيقة)؟\n`
+    + (ok ? "تُحسب المدة بعذر وتُنقص الساعات المطلوبة لذلك اليوم." : "تُحسب المدة نقص ساعات عاديًا.");
+  if (typeof showConfirm === "function" && !(await showConfirm(`${what}\nسيُسجَّل القرار باسمك في سجل التعديلات.`, { title: "تأكيد", okText: "نعم" }))) return;
+  try { await call("admin_exit_decide", { id, decision }); closeSheet(); await reloadAfterChange(); }
+  catch (e) { alertMsg(e.message); }
+}
+
 // جدول الأيام الملوّن: صف لكل موظف، عمود لكل يوم
 function heatGrid(d, rules){
   const [y, m] = d.month.split("-").map(Number);
@@ -1132,6 +1321,7 @@ function renderPerson(){
     if (r.points) bits.push("+" + r.points + " نقطة");
     return `<div class="att-row${r.bigDiff ? " att-row-diff" : ""}" data-id="${esc(r.id)}" style="cursor:pointer"><div class="l"><b>${esc(shortDate(r.date))}</b>
       <small>${esc(bits.join(" · "))}</small>
+      ${exitLines(r.exits)}
       ${r.flags && r.flags.length ? `<small style="color:#FFC94D">${esc(r.flags.join("، "))}</small>` : ""}
       ${r.pending ? `<small style="color:#9DB8FF">${esc(r.pending)}</small>` : ""}
       ${r.stay ? `<small style="color:#A6E8BC">${esc(r.stay)}</small>` : ""}
@@ -1168,6 +1358,9 @@ function renderPerson(){
         <span>أيام العطل${s.leaveDates && s.leaveDates.length ? ` <small>(${esc(s.leaveDates.map(x => Number(x.slice(8)) + "/" + Number(x.slice(5, 7))).join("، "))})</small>` : ""}</span><b>${s.leave || 0}${s.leavePending ? ` <small>(+${s.leavePending} بانتظار الموافقة)</small>` : ""}</b>
         <span>أيام سفر العمل${s.tripDates && s.tripDates.length ? ` <small>(${esc(s.tripDates.map(dm).join("، "))})</small>` : ""}</span><b>${s.trip || 0}${s.tripPending ? ` <small>(+${s.tripPending} بانتظار الموافقة)</small>` : ""}</b>
         <span>أيام إغلاق الشركة</span><b>${s.closed || 0}</b>
+        <span>خروج مؤقت بعذر (موافق)</span><b>${attFmtDur(s.exitOkMin || 0)} <small>ساعة</small></b>
+        <span>خروج مؤقت مرفوض (نقص ساعات)</span><b>${attFmtDur(s.exitBadMin || 0)} <small>ساعة</small></b>
+        <span>خروج بانتظار الموافقة / مفتوح</span><b>${s.exitPending || 0} / ${s.exitOpen || 0}</b>
         <span>بقاء بعد الإغلاق (10 د أو أكثر)</span><b>${stays.length}</b>
         <span>تسجيل خارج النطاق</span><b>${outside}</b>
         <span>فرق بين الوقت المختار والفعلي</span><b>${s.diffCount}</b>
@@ -1201,6 +1394,7 @@ function openRecordAdmin(id, empName, dateStr){
       ${isAbs ? `الحالة: ${esc(r.inStatus)}` : `<b>${esc(timePair("حضور", r.inTime, r.inReal))}</b> · ${esc(r.inStatus)}${r.inDist !== "" && r.inDist !== undefined ? ` · ${esc(r.inDist)} م` : ""}<br>
       ${r.outTime ? `<b>${esc(timePair("انصراف", r.outTime, r.outReal))}</b> · ${esc(r.outStatus)}${r.outDist !== "" && r.outDist !== undefined ? ` · ${esc(r.outDist)} م` : ""}` : "انصراف: —"}<br>
       ${esc(dayBits(r).join(" · ") || "—")} · الخصم: ${fmtDays(r.deduct)} يوم`}
+      ${(r.exits || []).map(x => `<br>🚪 ${esc(exitSpan(x))} ${exitPill(x)}${x.note ? " · " + esc(x.note) : ""}`).join("")}
       ${r.flags && r.flags.length ? `<br><span style="color:#FFC94D">${esc(r.flags.join("، "))}</span>` : ""}
       ${r.pending ? `<br><span style="color:#9DB8FF">${esc(r.pending)}</span>` : ""}
       ${r.note ? `<br>ملاحظة: ${esc(r.note)}` : ""}</div>
@@ -1355,7 +1549,7 @@ const Mock = (function(){
   const db = {
     employees: [{ id: 1, name: "إسلام الجهاني", hours: "", active: true }, { id: 2, name: "حكيم سحيم", hours: "", active: true }, { id: 3, name: "أنس الترهوني", hours: "", active: true }],
     rules: attMergeRules({}),
-    records: [], log: [],
+    records: [], log: [], exits: [],
     // هواتف وهمية: إسلام وأنس مسجّلان، وهاتف أنس الآخر يطلب التسجيل باسم حكيم
     devices: [{ deviceId: "demo-islam", empId: 1, name: "إسلام الجهاني", status: "معتمد", reason: "تسجيل أول مرة", at: "" },
               { deviceId: "demo-anas", empId: 3, name: "أنس الترهوني", status: "معتمد", reason: "تسجيل أول مرة", at: "" },
@@ -1418,6 +1612,14 @@ const Mock = (function(){
     // اليوم: إسلام سجّل حضوره من خارج النطاق
     if (attIsWorkday(t, db.rules)) db.records.push({ id: nid(), date: t, day: attDayName(t), emp: "إسلام الجهاني", inTime: "10:02", inReal: "10:20", inDist: 340,
       inStatus: S.PENDING, opener: true, pending: "حضور: خارج النطاق (340 م)", points: 0 });
+    // أذونات خروج وهمية: خروج موافق عليه لأنس، وإذن يدوي لحكيم بانتظار الموافقة
+    { const worked = emp => db.records.filter(r => r.emp === emp && r.inTime && r.outTime && r.date < t && !r.pending);
+      const a = worked("أنس الترهوني")[1], h = worked("حكيم سحيم").slice(-1)[0];
+      if (a) db.exits.push({ id: nid(), emp: a.emp, date: a.date, out: attFromMin(attToMin(a.inTime) + 120), back: attFromMin(attToMin(a.inTime) + 165), dur: 45,
+        note: "مراجعة طبية", status: ATT_EXIT.OK, real: "خروج " + a.date + " " + attFromMin(attToMin(a.inTime) + 120) + " | رجوع " + a.date + " " + attFromMin(attToMin(a.inTime) + 166),
+        by: "abdofakroun20@gmail.com", at: a.date + " 19:10", source: "حي" });
+      if (h) db.exits.push({ id: nid(), emp: h.emp, date: h.date, out: attFromMin(attToMin(h.inTime) + 180), back: attFromMin(attToMin(h.inTime) + 240), dur: 60,
+        note: "استلام أوراق من البنك", status: ATT_EXIT.PENDING, real: "طلب " + t + " 09:12", by: "", at: "", source: "يدوي" }); }
     const ago = h => { const d = new Date(Date.now() - h * 3600000); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()); };
     db.log.push({ at: ago(120), by: "abdofakroun20@gmail.com", type: "تعديل قاعدة", old: "خصم الفئة الثالثة (يوم): 1", val: "0.5", note: "حسب اللائحة الجديدة" });
     db.log.push({ at: ago(70), by: "no3y.fakroun20@gmail.com", type: "غياب بعذر", old: "أنس الترهوني — حضور — (غائب بدون عذر)", val: "غائب بعذر", note: "" });
@@ -1433,6 +1635,13 @@ const Mock = (function(){
     return e;
   };
   const month = mk => db.records.filter(r => r.date.slice(0, 7) === mk);
+  const monthExits = mk => db.exits.filter(x => x.date.slice(0, 7) === mk);
+  const dayExits = (name, date) => db.exits.filter(x => x.emp === name && x.date === date);
+  const exitsBeforeOut = (list, o) => list.forEach(x => {
+    if (x.status === ATT_EXIT.REJECTED) return;
+    if (attToMin(x.back || x.out) > attToMin(o)) throw new Error("وقت الانصراف قبل " + (x.back ? "رجوعك من الخروج المؤقت (" + attFmt12(x.back) + ")" : "خروجك المؤقت المفتوح (" + attFmt12(x.out) + ")"));
+  });
+  const xcopy = x => Object.assign({}, x);
   const log = (by, type, old, val, note) => db.log.push({ at: todayStr() + " " + nowHM(), by, type, old, val, note: note || "" });
   const dist = req => typeof req.lat === "number" ? attDistance(req.lat, req.lng, db.rules.shop_lat, db.rules.shop_lng) : null;
   const pub = () => ({ work_start: db.rules.work_start, work_end: db.rules.work_end, prompt_from: db.rules.prompt_from, workdays: db.rules.workdays,
@@ -1461,11 +1670,53 @@ const Mock = (function(){
     },
     emp_status: req => {
       const e = emp(req), n = now(), mk = req.month || n.date.slice(0, 7);
-      const res = attComputeMonth(month(mk).filter(r => r.emp === e.name), rulesH());
+      const mine = monthExits(mk).filter(x => x.emp === e.name);
+      const res = attComputeMonth(month(mk).filter(r => r.emp === e.name), rulesH(), mine);
       const todays = db.records.filter(r => r.date === n.date);
       return { emp: { id: e.id, name: e.name, hours: attHoursFor(e.name, rulesH()) }, now: n, rules: pub(), today: res.records.find(r => r.date === n.date) || null,
                openedBy: todays.filter(r => r.opener).map(r => r.emp), closedBy: todays.filter(r => r.closer).map(r => r.emp),
-               records: res.records, summary: res.summary[e.name] || null, month: mk };
+               records: res.records, summary: res.summary[e.name] || null, month: mk,
+               exits: mine.map(xcopy), openExits: db.exits.filter(x => x.emp === e.name && x.status === ATT_EXIT.OPEN).map(xcopy) };
+    },
+    emp_exit_out: req => {
+      const e = emp(req), n = now();
+      const rec = db.records.find(r => r.emp === e.name && r.date === n.date);
+      if (!rec || !rec.inTime) throw new Error("سجّل حضورك أولًا — الخروج المؤقت يكون بين الحضور والانصراف");
+      if (rec.outTime) throw new Error("تم تسجيل انصرافك اليوم — لإذن خروج سابق استخدم «إذن خروج (إدخال يدوي)»");
+      const t = req.time || n.time, err = attExitCheck(rec, dayExits(e.name, n.date), { id: "", out: t, back: "" });
+      if (err) throw new Error(err);
+      const x = { id: nid(), emp: e.name, date: n.date, out: t, back: "", dur: 0, note: req.note || "", status: ATT_EXIT.OPEN, real: "خروج " + n.date + " " + n.time, by: "", at: "", source: "حي" };
+      db.exits.push(x); return { exit: xcopy(x) };
+    },
+    emp_exit_back: req => {
+      const e = emp(req), n = now(), x = db.exits.find(v => v.id === req.id && v.emp === e.name);
+      if (!x) throw new Error("الخروج غير موجود");
+      if (x.status !== ATT_EXIT.OPEN) throw new Error("تم تسجيل الرجوع لهذا الخروج من قبل");
+      const t = req.time || (x.date === n.date ? n.time : ""); if (!t) throw new Error("اختر وقت الرجوع");
+      const err = attExitCheck(db.records.find(r => r.emp === e.name && r.date === x.date), dayExits(e.name, x.date), { id: x.id, out: x.out, back: t });
+      if (err) throw new Error(err);
+      Object.assign(x, { back: t, dur: attToMin(t) - attToMin(x.out), status: ATT_EXIT.PENDING, real: x.real + " | رجوع " + n.date + " " + n.time });
+      if (req.note) x.note = x.note ? x.note + " | " + req.note : req.note;
+      return { exit: xcopy(x) };
+    },
+    emp_exit_add: req => {
+      const e = emp(req), n = now(), date = req.date;
+      if (date > n.date) throw new Error("لا يمكن تسجيل خروج ليوم لم يأتِ بعد");
+      let b = req.back || (Number(req.hours) > 0 ? attFromMin(attToMin(req.out) + Math.round(Number(req.hours) * 60)) : "");
+      if (!b) throw new Error("اختر وقت الرجوع أو عدد الساعات");
+      const err = attExitCheck(db.records.find(r => r.emp === e.name && r.date === date), dayExits(e.name, date), { id: "", out: req.out, back: b });
+      if (err) throw new Error(err);
+      const x = { id: nid(), emp: e.name, date, out: req.out, back: b, dur: attToMin(b) - attToMin(req.out), note: req.note || "", status: ATT_EXIT.PENDING, real: "طلب " + n.date + " " + n.time, by: "", at: "", source: "يدوي" };
+      db.exits.push(x); return { exit: xcopy(x) };
+    },
+    admin_exit_decide: req => {
+      const x = db.exits.find(v => v.id === req.id); if (!x) throw new Error("الطلب غير موجود");
+      if (x.status === ATT_EXIT.OPEN) throw new Error("الخروج مفتوح — لم يسجّل الموظف رجوعه بعد، ولا يُحسب شيء حتى يُغلق");
+      if (x.status !== ATT_EXIT.PENDING) throw new Error("تمت معالجة هذا الطلب من قبل (" + x.status + ")");
+      const ok = req.decision === "approve";
+      Object.assign(x, { status: ok ? ATT_EXIT.OK : ATT_EXIT.REJECTED, by: req.adminEmail, at: todayStr() + " " + nowHM() });
+      log(req.adminEmail, ok ? "موافقة على خروج مؤقت" : "رفض خروج مؤقت", x.emp + " — " + x.date + ": " + x.out + " → " + x.back + " (" + x.dur + " د، " + x.source + ")", ok ? "بعذر — يُنقص الساعات المطلوبة" : "يُحسب نقص ساعات", x.note);
+      return { ok: true };
     },
     emp_checkin: req => {
       const e = emp(req), n = now();
@@ -1483,12 +1734,14 @@ const Mock = (function(){
       if (!rec || !rec.inTime) throw new Error("لم يُسجَّل حضورك اليوم بعد");
       if (rec.outTime) throw new Error("تم تسجيل انصرافك اليوم من قبل");
       const t = req.time || n.time, d = dist(req), dec = attDecideStatus({ distance: d, requested: t, real: n.time }, db.rules);
+      exitsBeforeOut(dayExits(e.name, n.date), t);
+      const openExit = dayExits(e.name, n.date).find(x => x.status === ATT_EXIT.OPEN) || null;
       const after = attToMin(t) - attToMin(db.rules.work_end);
       Object.assign(rec, { outTime: t, outReal: n.time, outDist: d === null ? "" : d, outStatus: dec.status, closer: !!req.closer,
         stay: req.stay && after > 0 ? "طلب نقاط: بقي " + after + " دقيقة لخدمة زبون" : "" });
       if (dec.reasons.length) rec.pending = (rec.pending ? rec.pending + " | " : "") + "انصراف: " + dec.reasons.join("، ");
       if (req.note) rec.note = rec.note ? rec.note + " | " + req.note : req.note;
-      return { status: dec.status, reasons: dec.reasons, distance: d, time: t };
+      return { status: dec.status, reasons: dec.reasons, distance: d, time: t, openExit: openExit ? xcopy(openExit) : null };
     },
     emp_add_day: req => {
       const e = emp(req), n = now(), date = req.date;
@@ -1570,8 +1823,9 @@ const Mock = (function(){
       return { ok: true };
     },
     admin_month: req => {
-      const n = now(), mk = req.month || n.date.slice(0, 7), res = attComputeMonth(month(mk), rulesH());
+      const n = now(), mk = req.month || n.date.slice(0, 7), res = attComputeMonth(month(mk), rulesH(), monthExits(mk));
       return { month: mk, records: res.records, summary: res.summary, dayFlags: res.dayFlags, rules: rulesH(), now: n, months: months(), log: db.log.slice().reverse().slice(0, 60),
+               exits: monthExits(mk).map(xcopy), exitsPending: db.exits.filter(x => x.status === ATT_EXIT.PENDING || x.status === ATT_EXIT.OPEN).map(xcopy),
                deviceRequests: db.devices.filter(d => d.status === "بانتظار الموافقة").map(d => {
                  const cur = db.devices.find(x => x.deviceId === d.deviceId && x.status === "معتمد");
                  return { deviceId: d.deviceId, empId: d.empId, name: d.name, current: cur ? cur.name : "", reason: d.reason, at: d.at }; }),

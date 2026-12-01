@@ -199,3 +199,9 @@
 .att-cal .c.bad{ border:none; background:rgba(255,107,94,.28); color:#FF8A80; }
 .att-cal .c.pend{ border:none; background:rgba(120,160,255,.22); color:#9DB8FF; }
 .att-cal .c.ex, .att-cal .c.lv, .att-cal .c.tr, .att-cal .c.cl{ border:none; background:var(--steel-200); color:var(--steel-500); }
+
+/* الخروج المؤقت */
+.att-exit-line .att-pill{ font-size:10.5px; padding:0 7px; margin-inline-start:4px; vertical-align:1px; }
+.att-exit-note{ color:var(--steel-500); }
+.att-exit-today{ margin-top:8px; }
+.att-exit-today .att-exit-line{ display:block; font-size:12.5px; color:var(--steel-600, #c9d1dc); margin-top:4px; line-height:1.6; }
