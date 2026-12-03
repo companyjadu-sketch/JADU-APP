@@ -998,13 +998,17 @@ var API = {
       if (e.role === undefined || e.role === null || e.role === "") return;
       var r = String(e.role).trim();
       if (r !== ROLE_ADMIN && r !== ROLE_MGMT && r !== ROLE_STAFF) throw new Error("دور غير صالح");
-      var old = cur.filter(function(c){ return String(c.id) === String(e.id); })[0];
+      var m = matchEmp_(cur, e);
+      if (m.ambiguous) throw new Error("رقم الموظف " + e.id + " مكرر في ورقة «الموظفون» — أصلح الرقم أولًا ثم احفظ");
+      var old = m.ex;
       var oldRole = old ? old.role : ROLE_STAFF;
       if (r !== oldRole && !canRoles) throw new Error("تعديل الدور للأدمن فقط");
     });
     list.forEach(function(e){
       var name = String(e.name || "").trim(); if (!name) return;
-      var ex = cur.filter(function(c){ return String(c.id) === String(e.id); })[0];
+      var mt = matchEmp_(cur, e);
+      if (mt.ambiguous) throw new Error("رقم الموظف " + e.id + " مكرر في ورقة «الموظفون» — أصلح الرقم أولًا ثم احفظ");
+      var ex = mt.ex;
       var newRole = (e.role === undefined || e.role === null || e.role === "") ? null : String(e.role).trim();
       if (ex) {
         var row = ex.row;
@@ -1027,6 +1031,18 @@ var API = {
     return { ok: true };
   }
 };
+
+// مطابقة الموظف المرسَل من الواجهة بصفّه في الورقة: بالرقم والاسم معًا.
+// لو تكرّر الرقم في الورقة (خطأ قديم) لا نخمّن: المطابقة تتم بالاسم، وإن تعذّرت (مثل تغيير اسم) نرجع ambiguous
+// بدل أن نكتب فوق صفّ موظف آخر. ورقم غير مكرر يُطابَق بالرقم وحده كما كان (يسمح بتغيير الاسم).
+function matchEmp_(cur, e){
+  var nm = String(e.name || "").replace(/\s+/g, " ").trim().toLowerCase();
+  var byId = cur.filter(function(c){ return String(c.id) === String(e.id); });
+  var exact = byId.filter(function(c){ return String(c.name).replace(/\s+/g, " ").trim().toLowerCase() === nm; })[0];
+  if (exact) return { ex: exact, ambiguous: false };
+  if (byId.length === 1) return { ex: byId[0], ambiguous: false };
+  return { ex: null, ambiguous: byId.length > 1 };
+}
 
 // ---------------------------------------------------------------------
 // التحقق من الهوية
