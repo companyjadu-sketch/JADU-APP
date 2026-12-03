@@ -205,3 +205,18 @@
 .att-exit-note{ color:var(--steel-500); }
 .att-exit-today{ margin-top:8px; }
 .att-exit-today .att-exit-line{ display:block; font-size:12.5px; color:var(--steel-600, #c9d1dc); margin-top:4px; line-height:1.6; }
+
+/* ===== شاشة التحميل لعمليات الكتابة (guardedWrite) — تحجب الصفحة كلها حتى يردّ الخادم ===== */
+.att-busy{position:fixed;inset:0;z-index:100000;display:none;align-items:center;justify-content:center;padding:20px;background:rgba(15,14,13,.88);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+.att-busy.open{display:flex}
+.att-busy-box{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;max-width:300px}
+.att-busy .att-spin{width:46px;height:46px;border-radius:50%;border:4px solid var(--line);border-top-color:#E10A1E;animation:attBusySp .8s linear infinite}
+@keyframes attBusySp{to{transform:rotate(360deg)}}
+.att-busy.ok .att-spin,.att-busy.err .att-spin{display:none}
+.att-busy-ic{display:none;width:56px;height:56px;border-radius:50%;place-items:center;font-size:30px;font-weight:700}
+.att-busy.ok .att-busy-ic,.att-busy.err .att-busy-ic{display:grid}
+.att-busy.ok .att-busy-ic{background:rgba(111,207,142,.16);color:var(--ok)}
+.att-busy.err .att-busy-ic{background:rgba(255,107,94,.16);color:var(--warn)}
+.att-busy-t{font-size:16px;font-weight:700;color:var(--steel-900)}
+.att-busy-s{font-size:13px;line-height:1.6;color:var(--steel-500)}
+.att-busy .att-btns{justify-content:center;margin-top:4px}

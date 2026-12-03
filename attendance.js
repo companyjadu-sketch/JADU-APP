@@ -52,8 +52,14 @@ const ICON = {
 // =====================================================================
 // الاتصال بالخادم (أو الخادم التجريبي)
 // =====================================================================
-async function call(action, data){
+// أي إجراء يبدأ بـ emp_ أو admin_ ويكتب في الشيت يحمل معرّف طلب rid، فيتجاهل الخادم تكراره (ضغطتان أو إعادة إرسال).
+// القراءة فقط مستثناة. إجراء جديد (مثل خروج مؤقت/رجوع) يُعدّ كتابة تلقائيًا ما لم يُضف هنا.
+const READ_ACTIONS = new Set(["device_check", "config", "emp_status", "admin_month", "admin_log"]);
+const isWriteAction = a => /^(emp_|admin_)/.test(a) && !READ_ACTIONS.has(a);
+const newRid = () => "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+async function call(action, data, opts){
   data = Object.assign({ action }, data || {});
+  if (isWriteAction(action)) data.rid = (opts && opts.rid) || newRid();
   if (action.indexOf("admin_") === 0) {
     const u = (typeof auth !== "undefined" && auth) ? auth.currentUser : null;
     if (DEMO) data.adminEmail = (u && u.email) || "islam.aljhani@gmail.com";
@@ -97,6 +103,16 @@ const LS_Q = "jadu_att_queue";
 function qGet(){ return lsGet(LS_Q) || []; }
 function qSet(q){ lsSet(LS_Q, q.length ? q : null); }
 let Q_BUSY = false;
+// نتيجة كل مهمة بعد وصول ردّ الخادم، والمهام التي ينتظرها زر التسجيل الآن (شاشة التحميل) فلا يُنبَّه عليها مرتين
+const JOB_RESULT = {}, AWAITED = new Set();
+function waitJob(id, ms){
+  return new Promise(resolve => {
+    const t0 = Date.now(), iv = setInterval(() => {
+      const o = JOB_RESULT[id];
+      if (o) { clearInterval(iv); resolve(o); } else if (Date.now() - t0 > ms) { clearInterval(iv); resolve({}); }
+    }, 150);
+  });
+}
 async function qFlush(){
   if (Q_BUSY || DEMO && !Mock.emp_checkin) return;
   Q_BUSY = true;
@@ -106,12 +122,15 @@ async function qFlush(){
       const job = q[0];
       if (job.waitLoc && Date.now() - job.at < 20000) break; // ننتظر تحديد الموقع
       try {
-        const r = await call(job.action, Object.assign({}, job.payload, { clientDate: job.date, clientTime: job.real }));
+        // rid = رقم المهمة: لو وصل الطلب للخادم وضاع الرد ثم أُعيد الإرسال، يرجع الخادم النتيجة نفسها ولا يكرر التسجيل
+        const r = await call(job.action, Object.assign({}, job.payload, { clientDate: job.date, clientTime: job.real }), { rid: job.id });
         q = qGet().filter(x => x.id !== job.id); qSet(q);
+        JOB_RESULT[job.id] = { r };
         onQueuedResult(job, r, null);
       } catch (e) {
         if (e.network) break; // نعيد المحاولة لاحقًا
         q = qGet().filter(x => x.id !== job.id); qSet(q);
+        JOB_RESULT[job.id] = { err: e };
         onQueuedResult(job, null, e);
       }
     }
@@ -120,6 +139,7 @@ async function qFlush(){
   else refreshMe().then(() => { if ($("#view-att-emp").classList.contains("active")) renderEmployee(); }).catch(() => {});
 }
 function onQueuedResult(job, r, err){
+  if (AWAITED.has(job.id)) return; // زر التسجيل ينتظر هذه المهمة خلف شاشة التحميل وسيعرض النتيجة بنفسه
   const word = job.action === "emp_checkin" ? "الحضور" : "الانصراف";
   if (err) { alertMsg(`لم يُقبل تسجيل ${word}: ${err.message}`, "تنبيه"); return; }
   // إذا تبيّن من الخادم أن التسجيل بانتظار الموافقة ولم يعرفه الهاتف مسبقًا، ننبّه الموظف
@@ -210,6 +230,67 @@ function alertMsg(msg, title){
   alert(msg);
 }
 
+// =====================================================================
+// شاشة التحميل + guardedWrite: غلاف واحد لكل عملية تكتب في الشيت
+//  • يمنع أي ضغطة ثانية فورًا (قبل أي رد من الخادم) ويحجب الصفحة بشاشة تحميل
+//  • عند النجاح: رسالة «تم» ثم تختفي. عند الفشل: رسالة خطأ، وزر «إعادة المحاولة» لأخطاء الشبكة
+//  • إعادة المحاولة تستعمل نفس rid، فلا يتكرر التسجيل حتى لو كان الطلب الأول قد وصل
+// الاستعمال:  await guardedWrite("جارٍ حفظ القرار…", rid => call("admin_decide", {...}, { rid }), { okText: "تم" })
+// أي ميزة جديدة تكتب في الشيت (خروج مؤقت/رجوع وغيرها) تمرّ من هنا نفسه.
+// =====================================================================
+const busyEl = document.createElement("div");
+busyEl.className = "att-busy"; busyEl.id = "attBusy"; busyEl.setAttribute("role", "alertdialog"); busyEl.setAttribute("aria-live", "assertive"); busyEl.tabIndex = -1;
+busyEl.innerHTML = '<div class="att-busy-box"><div class="att-spin" id="attBusySpin"></div><div class="att-busy-ic" id="attBusyIc"></div>' +
+  '<div class="att-busy-t" id="attBusyT"></div><div class="att-busy-s" id="attBusyS"></div><div class="att-btns" id="attBusyBtns"></div></div>';
+document.body.appendChild(busyEl);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let WRITE_BUSY = false;
+function busyShow(title){
+  busyEl.className = "att-busy open wait";
+  $("#attBusyT").textContent = title || "جارٍ التنفيذ…";
+  $("#attBusyS").textContent = "لا تغلق الصفحة ولا تضغط مرة أخرى، لحظات ويتم التنفيذ.";
+  $("#attBusyBtns").innerHTML = ""; $("#attBusyIc").textContent = "";
+  try { busyEl.focus(); } catch (e) {}
+}
+function busyOk(title, dupNote){
+  busyEl.className = "att-busy open ok"; $("#attBusyIc").textContent = "✓";
+  $("#attBusyT").textContent = title || "تم"; $("#attBusyS").textContent = dupNote ? "كان هذا موجودًا مسبقًا، فلم يتكرر." : "";
+}
+function busyHide(){ busyEl.className = "att-busy"; }
+function busyError(msg, canRetry){
+  return new Promise(resolve => {
+    busyEl.className = "att-busy open err"; $("#attBusyIc").textContent = "!";
+    $("#attBusyT").textContent = "لم يتم التنفيذ"; $("#attBusyS").textContent = msg || "حدث خطأ";
+    $("#attBusyBtns").innerHTML = (canRetry ? '<button type="button" class="att-btn main" id="attBusyRetry">إعادة المحاولة</button>' : "") + '<button type="button" class="att-btn" id="attBusyClose">إغلاق</button>';
+    if (canRetry) $("#attBusyRetry").onclick = () => resolve(true);
+    $("#attBusyClose").onclick = () => resolve(false);
+  });
+}
+// أخطاء مُعالَجة (ظهرت في شاشة التحميل) أو مكررة (ضغطة أثناء تنفيذ سابق) لا تُعرض مرة ثانية
+function showErr(e){ if (e && (e.handled || e.silent)) return; alertMsg(e && e.message || "حدث خطأ"); }
+async function guardedWrite(label, run, o){
+  o = o || {};
+  if (WRITE_BUSY) { const e = new Error("عملية قيد التنفيذ"); e.silent = true; throw e; }
+  WRITE_BUSY = true;
+  if (o.btn) o.btn.disabled = true;
+  const rid = newRid();
+  busyShow(label);
+  try {
+    for (;;) {
+      try {
+        const r = await run(rid);
+        busyOk(o.okText || "تم", r && r.duplicate);
+        await sleep(r && r.duplicate ? 1500 : 900);
+        return r;
+      } catch (e) {
+        const retry = !!e.network || /مشغول|تعذّر|بعد لحظات/.test(String(e.message || ""));
+        if (await busyError(e.message, retry)) { busyShow(label); continue; }
+        e.handled = true; throw e;
+      }
+    }
+  } finally { WRITE_BUSY = false; busyHide(); if (o.btn) o.btn.disabled = false; }
+}
+
 // بطاقة الحضور أعلى شاشة الموظف
 const empCard = document.createElement("button");
 empCard.type = "button"; empCard.className = "att-card"; empCard.id = "attEmpCard";
@@ -281,7 +362,7 @@ function askIdentity(change){
       btn.disabled = true;
       msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
       try {
-        const r = await call("emp_register", { empId: id });
+        const r = await guardedWrite("جارٍ تسجيل الهاتف…", rid => call("emp_register", { empId: id }, { rid }), { okText: "تم" });
         if (r.status === "approved") {
           MY = r.status_data; setMe({ name: MY.emp.name }); lsSet(LS_MY, MY);
           CONFIG_FRESH = null; loadConfig(true).catch(() => {});
@@ -468,7 +549,7 @@ function openPunch(kind){
     $("#attAllowHint").textContent = on ? "لا يُطبَّق على من فتح المحل" : "بشرط أنك أبلغت المسؤول مسبقًا، ومرة واحدة في الشهر";
   };
   $("#attPunchLater").onclick = () => { sessionStorage.setItem(SNOOZE_KEY, String(Date.now() + 30 * 60000)); closeSheet(); };
-  $("#attPunchOk").onclick = () => {
+  $("#attPunchOk").onclick = async () => {
     const msg = $("#attPunchMsg");
     // منع التسجيل المكرر: الضغطة الأولى فقط تُحتسب
     if ($("#attPunchOk").dataset.done) return;
@@ -501,13 +582,21 @@ function openPunch(kind){
     LOC_CACHE = null;
     const res = { time, distance: dist, reasons: [], status: ATT_STATUS.OK, openExit: openEx || null };
     if (locDone && job.knownPending) { res.status = ATT_STATUS.PENDING; res.reasons = [loc ? "خارج النطاق (" + dist + " م)" : "لم يُسمح بتحديد الموقع"]; }
-    showPunchResult(kind, res, true);
+    // شاشة التحميل تحجب الصفحة حتى يردّ الخادم (أو تمرّ 30 ثانية / ينقطع الإنترنت فيبقى التسجيل محفوظًا على الهاتف ويُرسل لاحقًا)
+    AWAITED.add(job.id);
+    busyShow(isIn ? "جارٍ تسجيل الحضور…" : "جارٍ تسجيل الانصراف…");
     if (!locDone) locPromise.then(l => {
       fillLoc(l);
       const q = qGet().map(x => x.id === job.id ? Object.assign(x, { payload: job.payload, waitLoc: false, knownPending: false }) : x);
       qSet(q); qFlush();
     });
     else qFlush();
+    const out = await waitJob(job.id, 30000);
+    AWAITED.delete(job.id);
+    busyHide();
+    if (out.err) { alertMsg(`لم يُقبل تسجيل ${isIn ? "الحضور" : "الانصراف"}: ${out.err.message}`, "تنبيه"); return; }
+    if (out.r) showPunchResult(kind, Object.assign({ openExit: openEx || null }, out.r), false);
+    else showPunchResult(kind, res, true); // لم يصل ردّ بعد (ضعف الإنترنت): محفوظ على الهاتف ويُرسل تلقائيًا
   };
 }
 
@@ -751,7 +840,7 @@ function openAddDay(kind, preset){
     if (!reason) return err(isLeave ? "اكتب سبب العطلة" : "اكتب السبب");
     $("#attAdOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
     try {
-      await call("emp_add_day", payload);
+      await guardedWrite("جارٍ إرسال الطلب…", rid => call("emp_add_day", payload, { rid }), { okText: "تم الإرسال" });
       closeSheet();
       alertMsg(isLeave ? "تم إرسال طلب العطلة للإدارة، ويظهر في سجلك بعد الموافقة." : part === "out" ? "تم إرسال وقت الانصراف للإدارة، ويُعتمد بعد موافقتها." : "تم إرسال تسجيل اليوم للإدارة، ويُعتمد بعد موافقتها.", "تم الإرسال");
       refreshMe().then(() => renderEmployee()).catch(() => {});
@@ -824,9 +913,9 @@ function openRangeSheet(kind){
     $("#attRgOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الحفظ…'; msg.className = "msg";
     try {
       let res;
-      if (kind === "trip") res = await call("emp_trip", { from, to, reason });
-      else if (kind === "admin_trip") res = await call("admin_trip_add", { empId: $("#attRgEmp").value, from, to, reason });
-      else res = await call("admin_closure", { from, to, reason });
+      if (kind === "trip") res = await guardedWrite("جارٍ إرسال طلب السفر…", rid => call("emp_trip", { from, to, reason }, { rid }), { okText: "تم الإرسال" });
+      else if (kind === "admin_trip") { const empId = $("#attRgEmp").value; res = await guardedWrite("جارٍ حفظ السفر…", rid => call("admin_trip_add", { empId, from, to, reason }, { rid })); }
+      else res = await guardedWrite("جارٍ حفظ الإغلاق…", rid => call("admin_closure", { from, to, reason }, { rid }));
       closeSheet();
       const sk = res && res.skipped && res.skipped.length ? `\nهذه الأيام لم تتغير لأنها مسجّلة من قبل (حضور أو عطلة أو إغلاق الشركة): ${res.skipped.join("، ")}` : "";
       if (kind === "trip") { alertMsg("تم إرسال طلب سفر العمل للإدارة، ويُعتمد بعد موافقتها." + sk, "تم الإرسال"); refreshMe().then(() => renderEmployee()).catch(() => {}); }
@@ -851,7 +940,8 @@ function openEditRequest(r){
       const et = normTime($("#attEdTime").value);
       if (!et) { msg.textContent = "اختر الوقت الصحيح"; msg.className = "msg err"; return; }
       $("#attEdOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
-      await call("emp_edit", { id: r.id, date: r.date, field: $("#attEdField").value, time: et, reason: $("#attEdWhy").value });
+      const edPayload = { id: r.id, date: r.date, field: $("#attEdField").value, time: et, reason: $("#attEdWhy").value };
+      await guardedWrite("جارٍ إرسال طلب التعديل…", rid => call("emp_edit", edPayload, { rid }), { okText: "تم الإرسال" });
       closeSheet(); await refreshMe(); renderEmployee();
       alertMsg("تم إرسال طلب التعديل للإدارة. تواصل معهم للموافقة عليه.", "تم الإرسال");
     } catch (e) { msg.textContent = e.message; msg.className = "msg err"; if ($("#attEdOk")) $("#attEdOk").disabled = false; }
@@ -891,7 +981,8 @@ function openExitLive(kind, x){
     if (!isOut && attToMin(time) <= attToMin(x.out)) return err("وقت الرجوع لازم يكون بعد وقت الخروج (" + attFmt12(x.out) + ")");
     $("#attExOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
     try {
-      const r = await call(isOut ? "emp_exit_out" : "emp_exit_back", isOut ? { time, note } : { id: x.id, time, note });
+      const r = await guardedWrite(isOut ? "جارٍ تسجيل الخروج…" : "جارٍ تسجيل الرجوع…",
+        rid => call(isOut ? "emp_exit_out" : "emp_exit_back", isOut ? { time, note } : { id: x.id, time, note }, { rid }), { okText: isOut ? "تم تسجيل الخروج" : "تم تسجيل الرجوع" });
       closeSheet();
       alertMsg(isOut ? `تم تسجيل خروجك الساعة ${attFmt12(r.exit.out)}. اضغط «رجوع» عند عودتك.`
                      : `تم تسجيل رجوعك الساعة ${attFmt12(r.exit.back)} — مدة الخروج ${r.exit.dur} دقيقة. أُرسل للإدارة للموافقة.`, "تم");
@@ -958,7 +1049,7 @@ function openExitManual(){
     if (mode === "back") payload.back = back; else payload.hours = Number($("#attXmHrs").value);
     $("#attXmOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
     try {
-      const res = await call("emp_exit_add", payload);
+      const res = await guardedWrite("جارٍ إرسال إذن الخروج…", rid => call("emp_exit_add", payload, { rid }), { okText: "تم الإرسال" });
       closeSheet();
       alertMsg(`تم إرسال إذن الخروج للإدارة (${shortDate(date)}، ${attFmt12(res.exit.out)} – ${attFmt12(res.exit.back)}، ${res.exit.dur} دقيقة). يُعتمد بعد موافقتها.`, "تم الإرسال");
       refreshMe().then(() => renderEmployee()).catch(() => {});
@@ -1148,8 +1239,8 @@ function bindAdmin(body){
   body.querySelectorAll("[data-cancel]").forEach(b => b.onclick = async () => {
     const isTrip = b.dataset.cancel === "trip", txt = rangeText(workdaysBetween(b.dataset.from, b.dataset.to, rules));
     if (typeof showConfirm === "function" && !(await showConfirm(isTrip ? `إلغاء سفر العمل لـ ${b.dataset.emp} ${txt}؟\nتعود الأيام فارغة.` : `إلغاء إغلاق الشركة ${txt}؟\nتعود الأيام أيام عمل عادية.`, { title: "تأكيد", okText: "نعم، إلغاء" }))) return;
-    try { await call("admin_closure_cancel", { kind: b.dataset.cancel, emp: b.dataset.emp || "", from: b.dataset.from, to: b.dataset.to }); loadAdmin(); }
-    catch (e) { alertMsg(e.message); }
+    try { await guardedWrite("جارٍ الإلغاء…", rid => call("admin_closure_cancel", { kind: b.dataset.cancel, emp: b.dataset.emp || "", from: b.dataset.from, to: b.dataset.to }, { rid }), { btn: b, okText: "تم الإلغاء" }); loadAdmin(); }
+    catch (e) { showErr(e); }
   });
   body.querySelectorAll("[data-person]").forEach(el => {
     const go = () => openPerson(el.dataset.person);
@@ -1161,8 +1252,8 @@ function bindAdmin(body){
     const x = devReq.find(v => v.deviceId === btn.dataset.devid && String(v.empId) === btn.dataset.emp);
     const ok = btn.dataset.dev === "approve";
     if (typeof showConfirm === "function" && !(await showConfirm(`${ok ? "الموافقة على" : "رفض"} تسجيل الهاتف باسم ${x.name}؟${x.current ? "\nالاسم الحالي: " + x.current : ""}`, { title: "تأكيد", okText: "نعم" }))) return;
-    try { await call("admin_device_decide", { deviceId: x.deviceId, empId: x.empId, decision: btn.dataset.dev }); loadAdmin(); }
-    catch (e) { alertMsg(e.message); }
+    try { await guardedWrite("جارٍ حفظ القرار…", rid => call("admin_device_decide", { deviceId: x.deviceId, empId: x.empId, decision: btn.dataset.dev }, { rid }), { btn, okText: ok ? "تمت الموافقة" : "تم الرفض" }); loadAdmin(); }
+    catch (e) { showErr(e); }
   });
   body.querySelectorAll("td.c[data-id]").forEach(td => td.onclick = () => openRecordAdmin(td.dataset.id));
   body.querySelectorAll("td.c[data-new]").forEach(td => td.onclick = () => openRecordAdmin(null, td.dataset.emp, td.dataset.new));
@@ -1245,8 +1336,8 @@ async function decide(id, decision, note){
                    absent: "تسجيل غياب بدون عذر لـ", stay_points: "منح نقاط البقاء لـ", stay_no: "رفض نقاط البقاء لـ" };
   const what = attIsTripRequest(r) && (decision === "approve" || decision === "reject") ? `${decision === "approve" ? "الموافقة على" : "رفض"} سفر العمل لـ ${r.emp} (كل أيام الطلب)؟` : `${labels[decision]} ${r.emp} — ${shortDate(r.date)}؟`;
   if (typeof showConfirm === "function" && !(await showConfirm(`${what}\nسيُسجَّل القرار باسمك في سجل التعديلات.`, { title: "تأكيد", okText: "نعم" }))) return;
-  try { await call("admin_decide", { month: ADM.month, id, decision, note }); closeSheet(); await reloadAfterChange(); }
-  catch (e) { alertMsg(e.message); }
+  try { await guardedWrite("جارٍ حفظ القرار…", rid => call("admin_decide", { month: ADM.month, id, decision, note }, { rid }), { okText: "تم حفظ القرار" }); closeSheet(); await reloadAfterChange(); }
+  catch (e) { showErr(e); }
 }
 
 // قرار الإدارة على إذن خروج (طلبات الأدمن نفسه تمر بنفس الموافقة)
@@ -1256,8 +1347,8 @@ async function decideExit(id, decision){
   const what = `${ok ? "الموافقة على" : "رفض"} خروج ${x.emp} — ${shortDate(x.date)} (${attFmt12(x.out)} – ${attFmt12(x.back)}، ${x.dur} دقيقة)؟\n`
     + (ok ? "تُحسب المدة بعذر وتُنقص الساعات المطلوبة لذلك اليوم." : "تُحسب المدة نقص ساعات عاديًا.");
   if (typeof showConfirm === "function" && !(await showConfirm(`${what}\nسيُسجَّل القرار باسمك في سجل التعديلات.`, { title: "تأكيد", okText: "نعم" }))) return;
-  try { await call("admin_exit_decide", { id, decision }); closeSheet(); await reloadAfterChange(); }
-  catch (e) { alertMsg(e.message); }
+  try { await guardedWrite("جارٍ حفظ القرار…", rid => call("admin_exit_decide", { id, decision }, { rid }), { okText: ok ? "تمت الموافقة" : "تم الرفض" }); closeSheet(); await reloadAfterChange(); }
+  catch (e) { showErr(e); }
 }
 
 // جدول الأيام الملوّن: صف لكل موظف، عمود لكل يوم
@@ -1412,9 +1503,12 @@ function openRecordAdmin(id, empName, dateStr){
     const fields = { points: Number($("#attRecPts").value) || 0, note: $("#attRecNote").value };
     if (!isAbs) { fields.opener = $("#attRecOpener").checked; fields.closer = $("#attRecCloser").checked; fields.excuse = $("#attRecExcuse").checked; fields.allowance = $("#attRecAllow").checked; }
     try {
-      await call("admin_update", { month: ADM.month, id: r.id, fields });
-      if (isAbs && $("#attRecAbs").value !== (r.inStatus === ATT_STATUS.ABSENT ? "absent" : "absent_excused"))
-        await call("admin_decide", { month: ADM.month, id: r.id, decision: $("#attRecAbs").value });
+      const absDec = $("#attRecAbs") ? $("#attRecAbs").value : "";
+      await guardedWrite("جارٍ حفظ التعديل…", async rid => {
+        await call("admin_update", { month: ADM.month, id: r.id, fields }, { rid: rid + "a" });
+        if (isAbs && absDec !== (r.inStatus === ATT_STATUS.ABSENT ? "absent" : "absent_excused"))
+          await call("admin_decide", { month: ADM.month, id: r.id, decision: absDec }, { rid: rid + "b" });
+      }, { okText: "تم الحفظ" });
       closeSheet(); await reloadAfterChange();
     } catch (e) { $("#attRecMsg").textContent = e.message; $("#attRecMsg").className = "msg err"; }
   };
@@ -1474,7 +1568,8 @@ function renderRules(){
     const list = changed.map(k => "• " + ATT_RULE_LABELS[k] + ": " + r[k] + " ← " + next[k]).join("\n");
     if (typeof showConfirm === "function" && !(await showConfirm("سيتم تطبيق التعديلات التالية:\n" + list, { title: "تأكيد تعديل القواعد", okText: "حفظ" }))) return;
     try {
-      const res = await call("admin_rules_save", { rules: next, note: $("#r_note").value });
+      const ruleNote = $("#r_note").value;
+      const res = await guardedWrite("جارٍ حفظ القواعد…", rid => call("admin_rules_save", { rules: next, note: ruleNote }, { rid }), { okText: "تم الحفظ" });
       CONFIG = null;
       await loadAdmin();
       showView("att-rules"); renderRules();
@@ -1526,15 +1621,15 @@ function renderStaff(){
   $("#attEmpAdd").onclick = () => $("#attEmpRows").insertAdjacentHTML("beforeend", row({}));
   body.querySelectorAll("[data-reset]").forEach(b => b.onclick = async () => {
     if (typeof showConfirm === "function" && !(await showConfirm(`إلغاء ربط هاتف ${b.dataset.name}؟\nبعدها يستطيع التسجيل من هاتف جديد باختيار اسمه.`, { title: "تأكيد", okText: "نعم، إلغاء الربط" }))) return;
-    try { await call("admin_device_reset", { empId: b.dataset.reset }); await loadAdmin(); showView("att-staff"); renderStaff();
+    try { await guardedWrite("جارٍ إلغاء الربط…", rid => call("admin_device_reset", { empId: b.dataset.reset }, { rid }), { btn: b, okText: "تم إلغاء الربط" }); await loadAdmin(); showView("att-staff"); renderStaff();
       $("#attStaffMsg").textContent = "تم إلغاء ربط الهاتف"; $("#attStaffMsg").className = "msg ok"; }
-    catch (e) { alertMsg(e.message); }
+    catch (e) { showErr(e); }
   });
   $("#attStaffSave").onclick = async () => {
     const list = [...body.querySelectorAll(".att-emp-row")].map(el => ({ id: el.dataset.id, name: el.querySelector(".nm").value.trim(),
       hours: el.querySelector(".hr").value.trim(), active: el.querySelector(".ac").checked, role: el.querySelector(".rl").value })).filter(x => x.name);
     const msg = $("#attStaffMsg");
-    try { await call("admin_employees_save", { employees: list }); CONFIG = null; await loadAdmin(); showView("att-staff"); renderStaff();
+    try { await guardedWrite("جارٍ حفظ الموظفين…", rid => call("admin_employees_save", { employees: list }, { rid }), { okText: "تم الحفظ" }); CONFIG = null; await loadAdmin(); showView("att-staff"); renderStaff();
       $("#attStaffMsg").textContent = "تم الحفظ"; $("#attStaffMsg").className = "msg ok"; }
     catch (e) { msg.textContent = e.message; msg.className = "msg err"; }
   };

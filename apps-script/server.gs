@@ -40,18 +40,50 @@ var SUMMARY_COL = COLS.length + 2; // ملخص الشهر يُكتب يسار ا
 // ---------------------------------------------------------------------
 // نقطة الدخول — الموقع يرسل طلبات POST بنص JSON
 // ---------------------------------------------------------------------
-function doPost(e){
+// ---------------------------------------------------------------------
+// حماية الكتابة من التكرار (3 أسطر دفاع في الخادم):
+//  1) قفل واحد مشترك (withLock_) يمرّ منه كل طلب من الموقع وكل مشغّل زمني، فلا يكتب اثنان معًا أبدًا
+//  2) معرّف الطلب rid: الموقع يرسل معرّفًا فريدًا لكل عملية؛ لو وصل الطلب نفسه ثانيةً (ضغطتان أو إعادة
+//     إرسال بعد ضياع الرد) يُرجَع الرد الأول نفسه ولا يُنفَّذ شيء. يُحفظ 6 ساعات.
+//  3) فحص «نفس الموظف + نفس اليوم + نفس النوع» داخل كل دالة كتابة (وفي writeRecord_ / writeExit_ كشبكة أمان)
+// أي إجراء جديد يبدأ بـ emp_ أو admin_ أو img_ يُعدّ كتابة تلقائيًا ما لم يُذكر في READ_ACTIONS (مثل الخروج المؤقت/الرجوع).
+// ---------------------------------------------------------------------
+var READ_ACTIONS = { device_check: 1, config: 1, emp_status: 1, admin_month: 1, admin_log: 1,
+                     img_whoami: 1, img_pending_count: 1, img_pending_list: 1, img_pending_get: 1 };
+var RID_TTL = 21600; // 6 ساعات (أقصى مدة يسمح بها CacheService)
+
+// ينفّذ fn وهو ماسك القفل المشترك. ms = أقصى مدة انتظار للقفل.
+function withLock_(ms, fn){
   var lock = LockService.getScriptLock();
+  lock.waitLock(ms);
+  try { return fn(); }
+  finally { try { lock.releaseLock(); } catch (x) {} }
+}
+function ridKey_(req){
+  var rid = String(req.rid || "");
+  if (!/^[\w\-]{8,64}$/.test(rid) || READ_ACTIONS[req.action]) return "";
+  return "rid_" + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, req.action + "|" + rid)).slice(0, 40);
+}
+
+function doPost(e){
   try {
-    lock.waitLock(20000);
-    var req = JSON.parse(e.postData.contents || "{}");
-    var fn = API[req.action];
-    if (!fn) throw new Error("طلب غير معروف");
-    return json_({ ok: true, data: fn(req) });
+    return withLock_(20000, function(){
+      var req = JSON.parse(e.postData.contents || "{}");
+      var fn = API[req.action];
+      if (!fn) throw new Error("طلب غير معروف");
+      var rk = ridKey_(req), cache = CacheService.getScriptCache();
+      if (rk) {
+        var hit = cache.get(rk);
+        if (hit) return json_({ ok: true, data: JSON.parse(hit), duplicate: true });
+      }
+      var data = fn(req);
+      if (rk) { try { cache.put(rk, data === undefined ? "null" : JSON.stringify(data), RID_TTL); } catch (x) {} }
+      return json_({ ok: true, data: data });
+    });
   } catch (err) {
-    return json_({ ok: false, error: String(err && err.message || err), fatal: !!(err && err.fatal) });
-  } finally {
-    try { lock.releaseLock(); } catch (x) {}
+    var msg = String(err && err.message || err);
+    if (/Lock timeout/i.test(msg)) msg = "الخادم مشغول بطلب آخر، حاول بعد لحظات (لم يُنفَّذ شيء)";
+    return json_({ ok: false, error: msg, fatal: !!(err && err.fatal) });
   }
 }
 function doGet(){ return json_({ ok: true, data: "خادم الحضور يعمل" }); }
@@ -125,8 +157,12 @@ var API = {
     var now = queuedNow_(req), rules = getRules_();
     var rows = readMonth_(now.date.slice(0, 7));
     var existing = rows.filter(function(r){ return r.emp === emp.name && r.date === now.date; })[0];
-    if (existing && existing.inTime) throw new Error("تم تسجيل حضورك اليوم من قبل");
     var requested = validTime_(req.time) || now.time;
+    if (existing && existing.inTime) {
+      // نفس الموظف + نفس اليوم + نفس الوقت = نفس الطلب أُعيد إرساله: نتجاهله ونرجع نجاحًا بدل خطأ مضلّل
+      if (requested === existing.inTime) return { status: existing.inStatus, reasons: [], distance: existing.inDist === "" ? null : existing.inDist, time: existing.inTime, duplicate: true };
+      throw new Error("تم تسجيل حضورك اليوم من قبل");
+    }
     var dist = locDistance_(req, rules);
     var d = attDecideStatus({ distance: dist, requested: requested, real: now.time }, rules);
     var rec = existing || { id: Utilities.getUuid().slice(0, 8), date: now.date, day: attDayName(now.date), emp: emp.name };
@@ -146,8 +182,11 @@ var API = {
     var rows = readMonth_(now.date.slice(0, 7));
     var rec = rows.filter(function(r){ return r.emp === emp.name && r.date === now.date; })[0];
     if (!rec || !rec.inTime) throw new Error("لم يُسجَّل حضورك اليوم بعد");
-    if (rec.outTime) throw new Error("تم تسجيل انصرافك اليوم من قبل");
     var requested = validTime_(req.time) || now.time;
+    if (rec.outTime) {
+      if (requested === rec.outTime) return { status: rec.outStatus, reasons: [], distance: rec.outDist === "" ? null : rec.outDist, time: rec.outTime, openExit: null, duplicate: true };
+      throw new Error("تم تسجيل انصرافك اليوم من قبل");
+    }
     // الانصراف لا يُغلق الخروج المفتوح — يبقى مفتوحًا حتى يسجّل الموظف رجوعه (ويظهر له تحذير)
     var dayExits = readExits_().filter(function(x){ return x.emp === emp.name && x.date === now.date; });
     exitsBeforeOut_(dayExits, requested);
@@ -176,6 +215,8 @@ var API = {
     if (rec.outTime) throw new Error("تم تسجيل انصرافك اليوم — لإذن خروج سابق استخدم «إذن خروج (إدخال يدوي)»");
     var t = validTime_(req.time) || now.time;
     var dayExits = readExits_().filter(function(x){ return x.emp === emp.name && x.date === now.date; });
+    var same = dayExits.filter(function(y){ return y.status === ATT_EXIT.OPEN && y.out === t; })[0];
+    if (same) return { exit: exitPublic_(same), duplicate: true }; // نفس الخروج المفتوح أُرسل ثانيةً
     var err = attExitCheck(rec, dayExits, { id: "", out: t, back: "" });
     if (err) throw new Error(err);
     var x = { id: Utilities.getUuid().slice(0, 8), emp: emp.name, date: now.date, out: t, back: "", dur: "",
@@ -191,7 +232,10 @@ var API = {
     var all = readExits_();
     var x = all.filter(function(e){ return e.id === String(req.id || "") && e.emp === emp.name; })[0];
     if (!x) throw new Error("الخروج غير موجود");
-    if (x.status !== ATT_EXIT.OPEN) throw new Error("تم تسجيل الرجوع لهذا الخروج من قبل");
+    if (x.status !== ATT_EXIT.OPEN) {
+      if (x.back && validTime_(req.time) === x.back) return { exit: exitPublic_(x), duplicate: true }; // نفس الرجوع أُرسل ثانيةً
+      throw new Error("تم تسجيل الرجوع لهذا الخروج من قبل");
+    }
     var t = validTime_(req.time) || (x.date === now.date ? now.time : "");
     if (!t) throw new Error("اختر وقت الرجوع");
     var rec = readMonth_(attMonthKey(x.date)).filter(function(r){ return r.emp === emp.name && r.date === x.date; })[0];
@@ -222,6 +266,8 @@ var API = {
     if (!b) throw new Error("اختر وقت الرجوع أو عدد الساعات");
     var rec = readMonth_(attMonthKey(date)).filter(function(r){ return r.emp === emp.name && r.date === date; })[0];
     var all = readExits_();
+    var same = all.filter(function(y){ return y.emp === emp.name && y.date === date && y.out === a && y.back === b && y.status !== ATT_EXIT.REJECTED; })[0];
+    if (same) return { exit: exitPublic_(same), duplicate: true }; // نفس الإذن اليدوي أُرسل ثانيةً
     var err = attExitCheck(rec, all.filter(function(e){ return e.emp === emp.name && e.date === date; }), { id: "", out: a, back: b });
     if (err) throw new Error(err);
     var x = { id: Utilities.getUuid().slice(0, 8), emp: emp.name, date: date, out: a, back: b, dur: attToMin(b) - attToMin(a),
@@ -251,7 +297,10 @@ var API = {
     if (kind === "work" && part === "out") {
       if (diffDays >= 0) throw new Error("انصراف اليوم يُسجَّل من زر «تسجيل الانصراف»");
       if (!rec || !rec.inTime) throw new Error("لا يوجد حضور مسجّل لهذا اليوم — اختر «الحضور والانصراف»");
-      if (rec.outTime) throw new Error("انصرافك مسجّل لهذا اليوم — استخدم «طلب تعديل الوقت» من السجل");
+      if (rec.outTime) {
+        if (validTime_(req.outTime) === rec.outTime && /إضافة انصراف ليوم سابق/.test(rec.pending || "")) return { status: ATT_STATUS.PENDING, duplicate: true };
+        throw new Error("انصرافك مسجّل لهذا اليوم — استخدم «طلب تعديل الوقت» من السجل");
+      }
       var o = validTime_(req.outTime);
       if (!o) throw new Error("اختر وقت الانصراف");
       if (attToMin(o) <= attToMin(rec.inTime)) throw new Error("وقت الانصراف لازم يكون بعد وقت الحضور");
@@ -263,6 +312,9 @@ var API = {
       markDirty_(mk);
       return { status: ATT_STATUS.PENDING };
     }
+    // نفس الطلب أُرسل ثانيةً (نفس الموظف + نفس اليوم + نفس النوع): نتجاهله ونرجع نجاحًا
+    if (rec && kind === "leave" && rec.inStatus === ATT_STATUS.PENDING && /^طلب عطلة/.test(rec.pending || "")) return { status: ATT_STATUS.PENDING, duplicate: true };
+    if (rec && kind === "work" && rec.inTime && rec.inTime === validTime_(req.inTime) && /إضافة يوم سابق/.test(rec.pending || "")) return { status: ATT_STATUS.PENDING, duplicate: true };
     if (rec && rec.inTime) throw new Error(rec.outTime || !part ? "يوجد تسجيل لهذا اليوم — استخدم \"طلب تعديل الوقت\" من السجل" : "حضورك مسجّل لهذا اليوم — اختر «الانصراف فقط»");
     if (rec && rec.inStatus === ATT_STATUS.LEAVE) throw new Error("هذا اليوم مسجّل عطلة من قبل");
     if (rec && rec.inStatus === ATT_STATUS.TRIP) throw new Error("هذا اليوم مسجّل سفر عمل");
@@ -293,12 +345,16 @@ var API = {
     var reason = String(req.reason || "").trim().slice(0, 200);
     if (!reason) throw new Error("اكتب الوجهة أو سبب السفر");
     var days = rangeDays_(req.from, req.to, rules, now, -45, 90);
-    var gid = Utilities.getUuid().slice(0, 4);
+    // رقم المجموعة يُشتق من محتوى الطلب نفسه، فإعادة إرساله تنتج الوسم نفسه ويُتجاهل بدل أن يُكتب من جديد
+    var gid = hash4_([emp.name, req.from, req.to, reason].join("|"));
     var tag = "طلب سفر عمل #" + gid + " (" + req.from + " → " + req.to + ") — " + reason;
+    var same = 0;
     var res = writeRange_(days, [emp], function(rec){
+      if (rec.pending === tag) { same++; return false; }
       if (rec.inTime || rec.inStatus === ATT_STATUS.LEAVE || rec.inStatus === ATT_STATUS.TRIP || rec.inStatus === ATT_STATUS.CLOSED) return false;
       rec.inStatus = ATT_STATUS.PENDING; rec.pending = tag; return true;
     });
+    if (!res.done && same) return { status: ATT_STATUS.PENDING, days: 0, skipped: [], duplicate: true };
     if (!res.done) throw new Error("لا توجد أيام عمل متاحة في هذه الفترة" + (res.skipped.length ? " (" + res.skipped.join("، ") + ")" : ""));
     return { status: ATT_STATUS.PENDING, days: res.done, skipped: res.skipped };
   },
@@ -391,6 +447,7 @@ var API = {
     var rec = readMonth_(mk).filter(function(r){ return r.id === req.id; })[0];
     if (!rec) throw new Error("السجل غير موجود");
     var before = describe_(rec), rules = getRules_(), d = req.decision;
+    var snap = JSON.stringify(rec); // لقطة قبل القرار: لو لم يتغير السجل بعده فالقرار مكرر ولا يُكتب شيء ولا يُسجَّل
     if (attIsTripRequest(rec) && (d === "approve" || d === "reject")) {
       var gid = attTripGroup(rec), txt = String(rec.pending), today = nowParts_().date;
       var rng = txt.match(/\((\d{4}-\d{2}-\d{2}) → (\d{4}-\d{2}-\d{2})\)/);
@@ -445,9 +502,13 @@ var API = {
       rec.inStatus = d === "absent" ? ATT_STATUS.ABSENT : ATT_STATUS.ABSENT_EXCUSED; rec.pending = "";
       rec.note = String(rec.note || "").replace("سُجّل تلقائيًا", "راجعته الإدارة");
     }
-    else if (d === "stay_points") { rec.points = (Number(rec.points) || 0) + rules.points_per_stay; rec.stay = "تمت الموافقة على النقاط"; }
+    else if (d === "stay_points") {
+      if (rec.stay === "تمت الموافقة على النقاط") return { ok: true, duplicate: true }; // النقاط مُنحت من قبل — لا تُمنح مرتين
+      rec.points = (Number(rec.points) || 0) + rules.points_per_stay; rec.stay = "تمت الموافقة على النقاط";
+    }
     else if (d === "stay_no") { rec.stay = "رُفض طلب النقاط"; }
     else throw new Error("قرار غير معروف");
+    if (JSON.stringify(rec) === snap) return { ok: true, duplicate: true };
     writeRecord_(rec);
     recalcMonth_(mk);
     log_(who, decisionLabel_(d), rec.emp + " — " + rec.date + ": " + before, describe_(rec), req.note || "");
@@ -460,9 +521,11 @@ var API = {
     var x = readExits_().filter(function(e){ return e.id === String(req.id || ""); })[0];
     if (!x) throw new Error("الطلب غير موجود");
     if (x.status === ATT_EXIT.OPEN) throw new Error("الخروج مفتوح — لم يسجّل الموظف رجوعه بعد، ولا يُحسب شيء حتى يُغلق");
-    if (x.status !== ATT_EXIT.PENDING) throw new Error("تمت معالجة هذا الطلب من قبل (" + x.status + ")");
     if (req.decision !== "approve" && req.decision !== "reject") throw new Error("قرار غير معروف");
     var ok = req.decision === "approve";
+    // القرار نفسه نُفِّذ من قبل (ضغطتان): نجاح بلا كتابة ولا سجل مكرر
+    if (x.status === (ok ? ATT_EXIT.OK : ATT_EXIT.REJECTED)) return { ok: true, duplicate: true };
+    if (x.status !== ATT_EXIT.PENDING) throw new Error("تمت معالجة هذا الطلب من قبل (" + x.status + ")");
     x.status = ok ? ATT_EXIT.OK : ATT_EXIT.REJECTED; x.by = who; x.at = now.date + " " + now.time;
     writeExit_(x);
     recalcMonth_(attMonthKey(x.date));
@@ -499,11 +562,14 @@ var API = {
     var reason = String(req.reason || "").trim().slice(0, 200);
     if (!reason) throw new Error("اكتب الوجهة أو سبب السفر");
     var days = rangeDays_(req.from, req.to, rules, now, -60, 120);
+    var tripNote = joinNote_("", "سفر عمل (" + req.from + " → " + req.to + ") — " + reason + " — أضافته الإدارة"), same = 0;
     var res = writeRange_(days, [emp], function(rec){
+      if (rec.inStatus === ATT_STATUS.TRIP && rec.note === tripNote) { same++; return false; } // مضاف مسبقًا بالنص نفسه
       if (rec.inTime || rec.inStatus === ATT_STATUS.CLOSED) return false;
-      rec.inStatus = ATT_STATUS.TRIP; rec.pending = ""; rec.note = joinNote_("", "سفر عمل (" + req.from + " → " + req.to + ") — " + reason + " — أضافته الإدارة");
+      rec.inStatus = ATT_STATUS.TRIP; rec.pending = ""; rec.note = tripNote;
       return true;
     });
+    if (!res.done && same) return { days: 0, skipped: [], duplicate: true };
     log_(who, "إضافة سفر عمل", emp.name + " — " + req.from + " → " + req.to, res.done + " أيام" + (res.skipped.length ? " (لم يُغيَّر: " + res.skipped.join("، ") + ")" : ""), reason);
     return { days: res.done, skipped: res.skipped };
   },
@@ -515,11 +581,15 @@ var API = {
     if (!reason) throw new Error("اكتب سبب الإغلاق");
     var days = rangeDays_(req.from, req.to, rules, now, -60, 120);
     var emps = getEmployees_().filter(function(e){ return e.active && e.counted; });
+    var closeNote = "إغلاق الشركة — " + reason, same = 0;
     var res = writeRange_(days, emps, function(rec){
+      if (rec.inStatus === ATT_STATUS.CLOSED && rec.note === closeNote) { same++; return false; } // مغلق مسبقًا بالسبب نفسه
       if (rec.inTime) return false;
-      rec.inStatus = ATT_STATUS.CLOSED; rec.pending = ""; rec.note = "إغلاق الشركة — " + reason;
+      rec.inStatus = ATT_STATUS.CLOSED; rec.pending = ""; rec.note = closeNote;
       return true;
     });
+    // الطلب نفسه أُرسل ثانيةً: لا سجل مكرر في «سجل التعديلات» ولا بريد مكرر للإدارة
+    if (!res.done && same) return { days: days.length, skipped: [], duplicate: true };
     log_(who, "إغلاق الشركة", req.from + " → " + req.to + " (" + days.length + " أيام عمل)", reason, res.skipped.length ? "حضر فعلًا: " + res.skipped.join("، ") : "");
     notifyAdmins_(who, "إغلاق الشركة", "إغلاق الشركة من " + req.from + " إلى " + req.to + "\nالسبب: " + reason);
     return { days: days.length, skipped: res.skipped };
@@ -596,8 +666,12 @@ var API = {
         if (String(nh) !== String(ex.hours)) { sh.getRange(row, 3).setValue(nh); log_(who, "تعديل ساعات العمل", name + ": " + (ex.hours || "الافتراضي"), nh || "الافتراضي", ""); }
         if (!!e.active !== ex.active) { sh.getRange(row, 4).setValue(e.active ? "نشط" : "موقوف"); log_(who, e.active ? "تفعيل موظف" : "إيقاف موظف", name, "", ""); }
       } else {
+        // لا يُضاف موظف باسم موجود أصلًا (ضغطتان على «حفظ»): نفس الاسم = نفس الموظف
+        var key = name.replace(/\s+/g, " ").toLowerCase();
+        if (cur.some(function(c){ return String(c.name).replace(/\s+/g, " ").toLowerCase() === key; })) return;
         var id = cur.reduce(function(m, c){ return Math.max(m, Number(c.id) || 0); }, 0) + 1;
         sh.appendRow([id, name, Number(e.hours) > 0 ? Number(e.hours) : "", "نشط", newRole || ROLE_STAFF]);
+        cur.push({ row: sh.getLastRow(), id: id, name: name, hours: "", active: true, role: normRole_(newRole), counted: normRole_(newRole) !== ROLE_MGMT });
         log_(who, "إضافة موظف", "", name, "");
       }
     });
@@ -755,10 +829,20 @@ function writeRecord_(rec){
     if (k === "date" || k === "inTime" || k === "inReal" || k === "outTime" || k === "outReal") return "'" + v;
     return v;
   });
-  var ids = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(function(r){ return r[0]; }) : [];
-  var idx = ids.indexOf(rec.id);
-  var rowNum = idx === -1 ? sh.getLastRow() + 1 : idx + 2;
+  var last = sh.getLastRow();
+  var head = last > 1 ? sh.getRange(2, 1, last - 1, 4).getValues() : []; // أعمدة id والتاريخ واليوم والموظف
+  var idx = -1;
+  for (var i = 0; i < head.length; i++) if (head[i][0] === rec.id) { idx = i; break; }
+  if (idx === -1) {
+    // شبكة أمان: سجل جديد لموظف عنده سجل بالفعل في نفس اليوم = تكرار، يُتجاهل ولا يُضاف صف ثانٍ
+    for (var j = 0; j < head.length; j++) {
+      var dv = head[j][1] instanceof Date ? Utilities.formatDate(head[j][1], TZ, "yyyy-MM-dd") : String(head[j][1]);
+      if (head[j][0] && dv === String(rec.date) && String(head[j][3]) === String(rec.emp)) return false;
+    }
+  }
+  var rowNum = idx === -1 ? last + 1 : idx + 2;
   sh.getRange(rowNum, 1, 1, KEYS.length).setValues([row]);
+  return true;
 }
 
 // يعيد حساب التأخير والخصم لكل الشهر ويكتب الملخص بجانب الجدول
@@ -824,6 +908,12 @@ function readExits_(){
 }
 function writeExit_(x){
   var sh = exitSheet_();
+  // شبكة أمان: إذن جديد مطابق لإذن موجود (نفس الموظف + اليوم + الخروج + الرجوع + المصدر) = تكرار، لا يُضاف صف ثانٍ
+  if (!x.row) {
+    var dup = readExits_().filter(function(y){
+      return y.emp === x.emp && y.date === x.date && y.out === x.out && y.back === (x.back || "") && y.source === x.source && y.status !== ATT_EXIT.REJECTED; })[0];
+    if (dup) { x.row = dup.row; x.id = dup.id; return false; }
+  }
   var row = EXIT_KEYS.map(function(k){
     var v = x[k];
     if (v === undefined || v === null || v === "") return "";
@@ -832,6 +922,7 @@ function writeExit_(x){
   var rowNum = x.row || sh.getLastRow() + 1;
   sh.getRange(rowNum, 1, 1, EXIT_KEYS.length).setValues([row]);
   x.row = rowNum;
+  return true;
 }
 function exitPublic_(x){
   var o = {}; EXIT_KEYS.forEach(function(k){ o[k] = x[k]; }); return o;
@@ -900,7 +991,17 @@ function listMonths_(){
 }
 
 function log_(who, type, oldVal, newVal, note){
+  // نفس السطر بالحرف خلال 30 ثانية = تكرار (ضغطتان أو إعادة إرسال): لا يُكتب مرتين
+  var c = CacheService.getScriptCache(), k = "lg_" + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
+            [who, type, oldVal, newVal, note || ""].join("\u0001"))).slice(0, 40);
+  if (c.get(k)) return;
   sheet_(SH_LOG).appendRow([new Date(), who, type, oldVal, newVal, note || ""]);
+  try { c.put(k, "1", 30); } catch (e) {}
+}
+// رمز قصير ثابت من نص (لا يتغير لنفس المدخلات) — يُستعمل لتمييز الطلب نفسه عند إعادة إرساله
+function hash4_(s){
+  var b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s));
+  return (b[0] & 255).toString(16).replace(/^(.)$/, "0$1") + (b[1] & 255).toString(16).replace(/^(.)$/, "0$1");
 }
 function notifyAdmins_(who, subject, body){
   try {
@@ -912,7 +1013,9 @@ function notifyAdmins_(who, subject, body){
 // ---------------------------------------------------------------------
 // تسجيل الغياب تلقائيًا — يشتغل يوميًا (مشغّل زمني) بعد نهاية الدوام
 // ---------------------------------------------------------------------
-function markAbsences(){
+// المشغّلات الزمنية تمرّ من القفل المشترك نفسه الذي يمرّ منه doPost، فلا تكتب أو تفرز الورقة أثناء تسجيل موظف
+function markAbsences(){ withLock_(120000, markAbsences_); }
+function markAbsences_(){
   var now = nowParts_(), rules = getRules_();
   if (!attIsWorkday(now.date, rules)) return;
   var mk = now.date.slice(0, 7);
@@ -986,6 +1089,10 @@ function validTime_(t){
 function markDirty_(mk){ PropertiesService.getScriptProperties().setProperty("dirty_" + mk, "1"); }
 function isDirty_(mk){ return PropertiesService.getScriptProperties().getProperty("dirty_" + mk) === "1"; }
 function recalcDirty(){
+  // لو القفل مشغول مدة طويلة نتخطى هذه الدورة (تتكرر كل 10 دقائق) بدل أن نتعارض مع تسجيل جارٍ
+  try { withLock_(60000, recalcDirty_); } catch (e) { if (!/Lock timeout/i.test(String(e && e.message || e))) throw e; }
+}
+function recalcDirty_(){
   var props = PropertiesService.getScriptProperties(), all = props.getProperties();
   Object.keys(all).forEach(function(k){
     if (k.indexOf("dirty_") !== 0 || all[k] !== "1") return;
