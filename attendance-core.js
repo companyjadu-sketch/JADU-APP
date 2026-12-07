@@ -267,7 +267,7 @@ function attComputeMonth(records, rulesIn, exits, closures){
     // الإغلاق المبكر: يشمل المغلِق ومن بقي حتى وقت الإغلاق (انصرف عنده أو بعده أو لم يسجّل انصرافه بعد)
     var cl = clIdx[r.date] || null, clT = cl ? attToMin(cl.time) : null;
     var covered = !!cl && clT !== null && cl.status !== ATT_CLOSE.REJECTED && (r.emp === cl.emp || outMin === null || outMin >= clT);
-    r.closure = cl ? { id: cl.id, emp: cl.emp, time: cl.time, status: cl.status, reason: cl.reason || "", note: cl.note || "", covered: covered } : null;
+    r.closure = cl ? { id: cl.id, emp: cl.emp, time: cl.time, status: cl.status, reason: cl.reason || "", note: cl.note || "", proxy: cl.proxy || "", via: cl.via || "", covered: covered } : null;
     r.reqMin = Math.max(0, r.reqMin - r.exitOk);
     var reqBefore = r.reqMin;
     if (covered && cl.status === ATT_CLOSE.OK) r.reqMin = Math.max(0, Math.min(r.reqMin, clT - inMin - r.exitOk));

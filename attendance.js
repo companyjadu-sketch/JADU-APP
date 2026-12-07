@@ -725,6 +725,10 @@ const CL_WORD = { "بانتظار": "إغلاق بانتظار موافقة ال
 function closurePill(c, late){
   return `<span class="att-pill ${CL_PILL[c.status] || "mute"}">${esc(CL_WORD[c.status] || c.status)}</span>${late ? ' <span class="att-pill warn">متأخر</span>' : ""}`;
 }
+// وسم الاعتماد نيابةً عن الإدارة: يظهر فقط حين اعتمد إسلام (c.proxy / c.via محفوظان بالخادم)
+const CL_PROXY_NAMES = ["عبد الوهاب", "عبد المنعم"], CL_VIA = ["اتصال", "واتساب", "حضوري"];
+function proxyText(c){ return c && c.status === ATT_CLOSE.OK && c.proxy ? `اعتُمد نيابةً عن الإدارة (وافق: ${c.proxy}، ${c.via || "—"})` : ""; }
+function proxyTag(c){ const t = proxyText(c); return t ? ` <span class="att-pill info">${esc(t)}</span>` : ""; }
 // سطر الإغلاق المبكر داخل سجل يوم (r.closure من حساب الخادم)
 function closureLine(r, rules){
   const c = r && r.closure; if (!c) return "";
@@ -733,7 +737,7 @@ function closureLine(r, rules){
   const extra = c.status === ATT_CLOSE.REJECTED && c.reason ? ` · السبب: ${c.reason}`
     : c.status === ATT_CLOSE.OK && !c.covered && !mine ? " · لا يشملك (انصرفت قبل الإغلاق)"
     : c.status === ATT_CLOSE.PENDING ? " · لا خصم حتى تقرر الإدارة" : "";
-  return `<small class="att-exit-line">🔒 إغلاق بأمر الإدارة ${esc(attFmt12(c.time))} — ${esc(mine ? "أنت" : firstName(c.emp))} ${closurePill(c, late)}<span class="att-exit-note">${esc(extra)}</span></small>`;
+  return `<small class="att-exit-line">🔒 إغلاق بأمر الإدارة ${esc(attFmt12(c.time))} — ${esc(mine ? "أنت" : firstName(c.emp))} ${closurePill(c, late)}${proxyTag(c)}<span class="att-exit-note">${esc(extra)}</span></small>`;
 }
 // إغلاق مبكر ليوم سابق (أو اليوم): تاريخ + وقت الإغلاق + ملاحظة إلزامية، ويمرّ بموافقة الإدارة
 function openCloseAdd(){
@@ -1217,8 +1221,7 @@ function renderAdmin(syncing){
     return `<div class="att-row" style="display:block"><div class="l"><b>${esc(c.emp)} — إغلاق مبكر بأمر الإدارة</b> ${c.late ? '<span class="att-pill warn">متأخر</span>' : ""}<small>${esc(sub)}</small>
       ${covered.length ? `<small>يشمل من بقي حتى الإغلاق: ${esc(covered.map(r => firstName(r.emp) + (r.shortMin ? " (نقص " + attFmtDur(r.shortMin) + ")" : " (لا نقص)")).join("، "))}</small>` : ""}
       <small>عند الموافقة: المطلوب في ذلك اليوم حتى وقت الإغلاق لكل من بقي حتى الإغلاق، ويُحسب نقصه بعذر. وعند الرفض يُحسب بلا عذر.</small></div>
-      ${d.canDecideClose === false ? '<div class="att-hint" style="margin-top:6px">القرار لدور «الإدارة» فقط — حسابك مسجّل كموظف يُحسب حضوره.</div>'
-        : `<div class="att-btns"><button class="att-btn ok" data-cldec="approve" data-clid="${esc(c.id)}">موافقة</button><button class="att-btn bad" data-cldec="reject" data-clid="${esc(c.id)}">رفض</button></div>`}</div>`;
+      ${`<div class="att-btns"><button class="att-btn ok" data-cldec="approve" data-clid="${esc(c.id)}">موافقة</button><button class="att-btn bad" data-cldec="reject" data-clid="${esc(c.id)}">رفض</button></div>`}</div>`;
   }).join("");
   const clBox = clHtml ? `<div class="att-box"><h3>إغلاق مبكر بانتظار الإدارة <span class="sub">${clPend.length}</span></h3>${clHtml}</div>` : "";
   const monthClose = (d.closures || []).slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
@@ -1273,7 +1276,7 @@ function renderAdmin(syncing){
     closes: clBox + `<div class="att-box"><h3>الإغلاق المبكر هذا الشهر <span class="sub">${monthClose.length}</span></h3>
       ${monthClose.map(c => `<div class="att-row" data-person="${esc(c.emp)}" style="cursor:pointer"><div class="l"><b>${esc(c.emp)} — ${esc(shortDate(c.date))}</b>
         <small>أغلق الساعة ${esc(attFmt12(c.time))} · ${esc(c.source === "يدوي" ? "أُدخل ليوم سابق" : "تسجيل حي")}${c.note ? " · " + esc(c.note) : ""}</small>
-        ${c.status === ATT_CLOSE.REJECTED && c.reason ? `<small>سبب الرفض: ${esc(c.reason)}</small>` : ""}${c.by ? `<small>القرار: ${esc(c.by)} · ${esc(c.at)}</small>` : ""}</div>
+        ${c.status === ATT_CLOSE.REJECTED && c.reason ? `<small>سبب الرفض: ${esc(c.reason)}</small>` : ""}${proxyText(c) ? `<small>${esc(proxyText(c))}</small>` : ""}${c.by ? `<small>القرار: ${esc(c.by)} · ${esc(c.at)}</small>` : ""}</div>
         <div class="r">${closurePill(c, c.late)}</div></div>`).join("") || '<div class="att-empty" style="padding:6px">لا يوجد إغلاق مبكر هذا الشهر</div>'}</div>`,
     exits: exBox + `<div class="att-box"><h3>أذونات الخروج هذا الشهر <span class="sub">${monthExits.length}</span></h3>
       ${monthExits.map(x => `<div class="att-row" data-person="${esc(x.emp)}" style="cursor:pointer"><div class="l"><b>${esc(x.emp)} — ${esc(shortDate(x.date))}</b>
@@ -1470,11 +1473,29 @@ async function decideExit(id, decision){
 async function decideClose(id, decision){
   const c = (ADM.closuresPending || []).find(x => x.id === id); if (!c) return;
   const what = `${c.emp} — ${shortDate(c.date)}، أغلق الساعة ${attFmt12(c.time)}`;
-  const send = async (reason) => {
+  const send = async (reason, proxy, via) => {
     const ok = decision === "approve";
-    try { await guardedWrite("جارٍ حفظ القرار…", rid => call("admin_close_decide", { id, decision, reason }, { rid }), { okText: ok ? "تمت الموافقة" : "تم الرفض" }); closeSheet(); await reloadAfterChange(); }
+    try { await guardedWrite("جارٍ حفظ القرار…", rid => call("admin_close_decide", { id, decision, reason, proxy, via }, { rid }), { okText: ok ? "تمت الموافقة" : "تم الرفض" }); closeSheet(); await reloadAfterChange(); }
     catch (e) { showErr(e); }
   };
+  if (decision === "approve" && ADM.proxyApprover) {
+    // اعتماد إسلام نيابةً عن الإدارة: يلزم تحديد من وافق ووسيلة الموافقة (ويرفضه الخادم بدونهما)
+    openSheet(`<h2>اعتماد نيابةً عن الإدارة</h2><p>${esc(what)}</p>
+      <div class="att-hint" style="margin-bottom:10px">أنت تعتمد هذا الإغلاق بنفسك، لذلك سجّل من وافق من الإدارة وكيف وافق. يظهر ذلك في السجل وعرض الإدارة.</div>
+      <div class="att-field"><label for="attClProxy">وافق من الإدارة (إلزامي)</label><select id="attClProxy"><option value="">— اختر —</option>${CL_PROXY_NAMES.map(n => `<option>${esc(n)}</option>`).join("")}</select></div>
+      <div class="att-field"><label for="attClVia">الوسيلة (إلزامي)</label><select id="attClVia"><option value="">— اختر —</option>${CL_VIA.map(n => `<option>${esc(n)}</option>`).join("")}</select></div>
+      <div class="msg" id="attClAprMsg"></div>
+      <div class="att-btns"><button class="att-btn ok" id="attClAprOk">اعتماد</button><button class="att-btn" id="attClAprNo">رجوع</button></div>`);
+    ["attClProxy", "attClVia"].forEach(i => $("#" + i).addEventListener("change", () => { const m = $("#attClAprMsg"); m.textContent = ""; m.className = "msg"; }));
+    $("#attClAprNo").onclick = closeSheet;
+    $("#attClAprOk").onclick = () => {
+      const proxy = $("#attClProxy").value, via = $("#attClVia").value, m = $("#attClAprMsg");
+      if (!proxy) { m.textContent = "اختر من وافق من الإدارة"; m.className = "msg err"; return; }
+      if (!via) { m.textContent = "اختر وسيلة الموافقة"; m.className = "msg err"; return; }
+      send("", proxy, via);
+    };
+    return;
+  }
   if (decision === "approve") {
     if (typeof showConfirm === "function" && !(await showConfirm(`الموافقة على إغلاق ${what}؟\nيصير المطلوب في ذلك اليوم حتى وقت الإغلاق لكل من بقي حتى الإغلاق، ويُحسب نقصهم بعذر، ويُعاد حساب اليوم والشهر.\nسيُسجَّل القرار باسمك في سجل التعديلات.`, { title: "تأكيد", okText: "نعم" }))) return;
     return send("");

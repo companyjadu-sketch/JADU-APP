@@ -269,7 +269,7 @@ function attComputeMonth(records, rulesIn, exits, closures){
     // الإغلاق المبكر: يشمل المغلِق ومن بقي حتى وقت الإغلاق (انصرف عنده أو بعده أو لم يسجّل انصرافه بعد)
     var cl = clIdx[r.date] || null, clT = cl ? attToMin(cl.time) : null;
     var covered = !!cl && clT !== null && cl.status !== ATT_CLOSE.REJECTED && (r.emp === cl.emp || outMin === null || outMin >= clT);
-    r.closure = cl ? { id: cl.id, emp: cl.emp, time: cl.time, status: cl.status, reason: cl.reason || "", note: cl.note || "", covered: covered } : null;
+    r.closure = cl ? { id: cl.id, emp: cl.emp, time: cl.time, status: cl.status, reason: cl.reason || "", note: cl.note || "", proxy: cl.proxy || "", via: cl.via || "", covered: covered } : null;
     r.reqMin = Math.max(0, r.reqMin - r.exitOk);
     var reqBefore = r.reqMin;
     if (covered && cl.status === ATT_CLOSE.OK) r.reqMin = Math.max(0, Math.min(r.reqMin, clT - inMin - r.exitOk));
@@ -449,11 +449,13 @@ var EXIT_TEXT_KEYS = ["date","out","back","real","at"];
 var EXIT_SRC_LIVE = "حي", EXIT_SRC_MANUAL = "يدوي";
 // ورقة «الإغلاق المبكر» — إغلاق المحل قبل نهاية الدوام بأمر الإدارة (تُنشأ تلقائيًا عند أول استخدام)
 var SH_CLOSE = "الإغلاق المبكر";
-var CLOSE_COLS = ["id","الموظف (المغلِق)","التاريخ","وقت الإغلاق","الملاحظة","الحالة","سبب الرفض","وقت الطلب الفعلي","من قرر","وقت القرار","المصدر"];
-var CLOSE_KEYS = ["id","emp","date","time","note","status","reason","real","by","at","source"];
+var CLOSE_COLS = ["id","الموظف (المغلِق)","التاريخ","وقت الإغلاق","الملاحظة","الحالة","سبب الرفض","وقت الطلب الفعلي","من قرر","وقت القرار","المصدر","وافق من الإدارة (اعتماد نيابةً)","الوسيلة"];
+var CLOSE_KEYS = ["id","emp","date","time","note","status","reason","real","by","at","source","proxy","via"];
 var CLOSE_TEXT_KEYS = ["date","time","real","at"];
-// القرار على الإغلاق المبكر لدور «الإدارة» فقط: بريد من يُحسب حضوره (أدمن/موظف) لا يُقبل منه قرار أبدًا (التحقق في الخادم)
+// إسلام (يُحسب حضوره) يعتمد ويرفض أيضًا، لكن اعتماده نيابةً عن الإدارة يلزمه فيه تحديد من وافق ووسيلة الموافقة (التحقق في الخادم)
 var STAFF_EMAILS = ["islam.aljhani@gmail.com"];
+var CLOSE_PROXY_NAMES = ["عبد الوهاب", "عبد المنعم"];
+var CLOSE_VIA = ["اتصال", "واتساب", "حضوري"];
 var SUMMARY_COL = COLS.length + 2; // ملخص الشهر يُكتب يسار الجدول بعمودين فاضيين
 
 // ---------------------------------------------------------------------
@@ -864,7 +866,7 @@ var API = {
                .sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; })
                .map(function(c){ return closurePublic_(c, nowP.date, rules); }),
              monthComplete: res.monthComplete, pendingClosures: res.pendingClosures,
-             canDecideClose: STAFF_EMAILS.indexOf(who) === -1,
+             canDecideClose: true, proxyApprover: STAFF_EMAILS.indexOf(who) !== -1,
              // أذونات الخروج المعلّقة والمفتوحة من كل الأشهر (الإدخال اليدوي بلا حد زمني للخلف)
              exitsPending: allExits.filter(function(x){ return x.status === ATT_EXIT.PENDING || x.status === ATT_EXIT.OPEN; }).map(exitPublic_),
              employees: getEmployees_().map(function(x){
@@ -1003,16 +1005,22 @@ var API = {
   },
 
   // قرار الإدارة على إغلاق مبكر: approve | reject (الرفض يتطلب سببًا قصيرًا يظهر للموظف).
-  // لا يُقبل القرار إلا من دور «الإدارة» — بريد من يُحسب حضوره (STAFF_EMAILS) مرفوض دائمًا، فلا يوافق أحد على إغلاقه بنفسه.
+  // كل حسابات الإدارة (ADMIN_EMAILS) تعتمد وترفض. إذا اعتمد حساب STAFF_EMAILS (إسلام) فعليه تحديد «وافق من الإدارة» و«الوسيلة»
+  // ويُحفظان ويظهر وسم «اعتُمد نيابةً عن الإدارة». رفضه بسبب قصير فقط. اعتماد عبد الوهاب/عبد المنعم لا يحتاج الحقلين.
   admin_close_decide: function(req){
     var who = authAdmin_(req), now = nowParts_(), rules = getRules_();
-    if (STAFF_EMAILS.indexOf(who) !== -1) throw new Error("القرار على الإغلاق المبكر لدور «الإدارة» فقط — هذا الحساب مسجّل كموظف يُحسب حضوره");
     var c = readClosures_().filter(function(x){ return x.id === String(req.id || ""); })[0];
     if (!c) throw new Error("الطلب غير موجود");
     if (req.decision !== "approve" && req.decision !== "reject") throw new Error("قرار غير معروف");
     var ok = req.decision === "approve";
     var reason = String(req.reason || "").trim().slice(0, 200);
     if (!ok && !reason) throw new Error("اكتب سبب الرفض — يظهر للموظف");
+    var proxy = "", via = "";
+    if (ok && STAFF_EMAILS.indexOf(who) !== -1) {
+      proxy = String(req.proxy || "").trim(); via = String(req.via || "").trim();
+      if (CLOSE_PROXY_NAMES.indexOf(proxy) === -1) throw new Error("حدّد من وافق من الإدارة (" + CLOSE_PROXY_NAMES.join(" / ") + ")");
+      if (CLOSE_VIA.indexOf(via) === -1) throw new Error("حدّد وسيلة الموافقة (" + CLOSE_VIA.join(" / ") + ")");
+    }
     // القرار نفسه نُفِّذ من قبل (ضغطتان): نجاح بلا كتابة ولا سجل مكرر
     if (c.status === (ok ? ATT_CLOSE.OK : ATT_CLOSE.REJECTED)) return { ok: true, duplicate: true };
     if (c.status !== ATT_CLOSE.PENDING) throw new Error("تمت معالجة هذا الطلب من قبل (" + c.status + ")");
@@ -1021,10 +1029,10 @@ var API = {
       var other = readClosures_().filter(function(x){ return x.id !== c.id && x.date === c.date && x.status === ATT_CLOSE.OK; })[0];
       if (other) throw new Error("يوجد إغلاق معتمد لهذا اليوم من " + other.emp + " (" + attFmt12(other.time) + ")");
     }
-    c.status = ok ? ATT_CLOSE.OK : ATT_CLOSE.REJECTED; c.reason = ok ? "" : reason; c.by = who; c.at = now.date + " " + now.time;
+    c.status = ok ? ATT_CLOSE.OK : ATT_CLOSE.REJECTED; c.reason = ok ? "" : reason; c.proxy = proxy; c.via = via; c.by = who; c.at = now.date + " " + now.time;
     writeClosure_(c);
     recalcMonth_(attMonthKey(c.date)); // يُعاد حساب اليوم والشهر فورًا
-    log_(who, ok ? "موافقة على إغلاق مبكر" : "رفض إغلاق مبكر", c.emp + " — " + c.date + ": إغلاق " + c.time,
+    log_(who, ok ? "موافقة على إغلاق مبكر" : "رفض إغلاق مبكر", c.emp + " — " + c.date + ": إغلاق " + c.time + (proxy ? " (نيابةً عن الإدارة — وافق: " + proxy + "، " + via + ")" : ""),
          ok ? "بعذر — المطلوب حتى وقت الإغلاق لكل من بقي" : "يُحسب النقص بلا عذر", ok ? (c.note || "") : reason);
     return { ok: true };
   },
