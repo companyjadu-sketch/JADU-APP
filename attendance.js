@@ -557,6 +557,7 @@ function openPunch(kind){
       $("#attMcNoteBox").hidden = !(early && $("#attMgmtClose").checked);
     };
     $("#attTime").oninput = syncMc; $("#attTime").onchange = syncMc;
+    $("#attMcNote").addEventListener("input", () => { const m = $("#attPunchMsg"); m.textContent = ""; m.className = "msg"; });
     $("#attMgmtClose").onchange = () => {
       const on = $("#attMgmtClose").checked;
       if (on) $("#attCloser").checked = true;
@@ -754,6 +755,8 @@ function openCloseAdd(){
       : v.slice(0, 7) === (MY.month || today.slice(0, 7)) ? " — لا يوجد حضور مسجّل لك لهذا اليوم" : "");
   };
   $("#attClDate").oninput = info; $("#attClDate").onchange = info; info();
+  // أي تعديل يمسح رسالة الخطأ السابقة
+  ["attClDate", "attClTime", "attClNote"].forEach(id => $("#" + id).addEventListener("input", () => { const m = $("#attClMsg"); m.textContent = ""; m.className = "msg"; }));
   $("#attClCancel").onclick = closeSheet;
   $("#attClOk").onclick = async () => {
     const msg = $("#attClMsg"), date = $("#attClDate").value, time = normTime($("#attClTime").value), note = $("#attClNote").value.trim();
@@ -1481,6 +1484,7 @@ async function decideClose(id, decision){
     <div class="att-hint">عند الرفض يُحسب نقص الساعات بلا عذر حسب اللائحة.</div>
     <div class="msg" id="attClRejMsg"></div>
     <div class="att-btns"><button class="att-btn bad" id="attClRejOk">تأكيد الرفض</button><button class="att-btn" id="attClRejNo">رجوع</button></div>`);
+  $("#attClReason").addEventListener("input", () => { const m = $("#attClRejMsg"); m.textContent = ""; m.className = "msg"; });
   $("#attClRejNo").onclick = closeSheet;
   $("#attClRejOk").onclick = () => {
     const reason = $("#attClReason").value.trim();
