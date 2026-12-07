@@ -487,8 +487,13 @@ function openPunch(kind){
       <small id="attAllowHint">بشرط أنك أبلغت المسؤول مسبقًا، ومرة واحدة في الشهر</small></span></label>` : ""}
     ${!isIn ? `${workedSoFar !== null ? `<div class="att-hint" style="margin:-4px 0 12px">عملت اليوم حتى الآن <b>${attFmtDur(workedSoFar)}</b> من ${fmtHours(hours * 60)}${workedSoFar < hours * 60 ? ` — باقٍ ${attFmtDur(hours * 60 - workedSoFar)}` : ""}.</div>` : ""}
     <label class="att-check att-key"><input type="checkbox" id="attCloser"><span><b>أنا من أغلق المحل اليوم</b>
-      <small>إذا أغلقت قبل ${esc(attFmt12(rules.work_end))} تظهر ملاحظة للإدارة.</small>
-      ${closedBy.length ? `<small style="color:#FFC94D">سجّل ${esc(closedBy.join("، "))} أنه أغلق المحل اليوم.</small>` : ""}</span></label>` : ""}
+      <small>للتسجيل فقط، ولا يعفيك من أي نقص في ساعاتك. إذا أغلقت قبل ${esc(attFmt12(rules.work_end))} تظهر ملاحظة للإدارة. للإعفاء اختر «أغلقت بأمر الإدارة» أدناه وانتظر موافقة الإدارة.</small>
+      ${closedBy.length ? `<small style="color:#FFC94D">سجّل ${esc(closedBy.join("، "))} أنه أغلق المحل اليوم.</small>` : ""}</span></label>
+    <div id="attMcBox" hidden>
+      <label class="att-check att-key"><input type="checkbox" id="attMgmtClose"><span><b>أغلقت بأمر الإدارة</b>
+        <small>للإغلاق قبل ${esc(attFmt12(rules.work_end))} بأمر من الإدارة. يبقى بانتظار موافقتها، ولا يُخصم شيء حتى تقرر. إن وافقت صار المطلوب حتى وقت الإغلاق لك ولكل من بقي حتى الإغلاق، وإن رفضت يُحسب النقص بلا عذر.</small></span></label>
+      <div class="att-field" id="attMcNoteBox" hidden><label for="attMcNote">من أمرك بالإغلاق ولماذا (إلزامي)</label><input type="text" id="attMcNote" maxlength="200" placeholder="مثال: قال عبد الوهاب نغلق بسبب انقطاع الكهرباء"></div>
+    </div>` : ""}
     ${afterClose ? `<label class="att-check"><input type="checkbox" id="attStay"><span>بقيت بعد الإغلاق لخدمة زبون أو عمل فعلي
       <small>تُحتسب لك نقاط بعد موافقة الإدارة</small></span></label>` : ""}
     <div class="att-field"><label for="attNote">ملاحظة (اختياري)</label><input type="text" id="attNote" maxlength="200" placeholder="${isIn ? "مثال: أبلغت المسؤول بالتأخير" : "مثال: زبون حتى 8:20"}"></div>
@@ -543,6 +548,23 @@ function openPunch(kind){
   }
   startLoc();
   if (openEx) $("#attOpenExBack").onclick = () => openExitLive("back", openEx);
+  // الإغلاق بأمر الإدارة: يظهر فقط إذا كان وقت الانصراف قبل نهاية الدوام، والملاحظة إلزامية
+  if (!isIn) {
+    const syncMc = () => {
+      const early = attToMin(normTime($("#attTime").value)) !== null && attToMin(normTime($("#attTime").value)) < attToMin(rules.work_end);
+      $("#attMcBox").hidden = !early;
+      if (!early) { $("#attMgmtClose").checked = false; $("#attCloser").disabled = false; }
+      $("#attMcNoteBox").hidden = !(early && $("#attMgmtClose").checked);
+    };
+    $("#attTime").oninput = syncMc; $("#attTime").onchange = syncMc;
+    $("#attMgmtClose").onchange = () => {
+      const on = $("#attMgmtClose").checked;
+      if (on) $("#attCloser").checked = true;
+      $("#attCloser").disabled = on; syncMc();
+      if (on) $("#attMcNote").focus();
+    };
+    syncMc();
+  }
   if (isIn) $("#attOpener").onchange = () => {
     const on = $("#attOpener").checked, al = $("#attAllow");
     al.disabled = on; if (on) al.checked = false;
@@ -553,6 +575,12 @@ function openPunch(kind){
     const msg = $("#attPunchMsg");
     // منع التسجيل المكرر: الضغطة الأولى فقط تُحتسب
     if ($("#attPunchOk").dataset.done) return;
+    // الإغلاق بأمر الإدارة: يُتحقق منه قبل أي إرسال (الملاحظة إلزامية والوقت قبل نهاية الدوام)
+    const mc = !isIn && $("#attMgmtClose") && !$("#attMcBox").hidden && $("#attMgmtClose").checked;
+    if (mc) {
+      const e = attClosureCheck(MY && MY.today, normTime($("#attTime").value), rules, $("#attMcNote").value);
+      if (e) { msg.textContent = e; msg.className = "msg err"; return; }
+    }
     const act = isIn ? "emp_checkin" : "emp_checkout";
     if (qGet().some(x => x.action === act && x.date === todayStr())) { closeSheet(); alertMsg("تسجيلك محفوظ ويُرسل الآن، لا داعي للضغط مرة أخرى.", "تم"); return; }
     $("#attPunchOk").dataset.done = "1"; $("#attPunchOk").disabled = true;
@@ -560,7 +588,8 @@ function openPunch(kind){
     if (!time) { msg.textContent = "اختر الوقت"; msg.className = "msg err"; return; }
     const payload = { time, note: $("#attNote").value };
     if (isIn) { payload.allowance = !!$("#attAllow").checked; payload.opener = !!$("#attOpener").checked; }
-    else { payload.stay = !!($("#attStay") && $("#attStay").checked); payload.closer = !!$("#attCloser").checked; }
+    else { payload.stay = !!($("#attStay") && $("#attStay").checked); payload.closer = !!$("#attCloser").checked || !!mc;
+      if (mc) { payload.mgmtClose = true; payload.closeNote = $("#attMcNote").value.trim(); } }
     const job = { id: "q" + Date.now(), action: isIn ? "emp_checkin" : "emp_checkout", payload, at: Date.now(),
                   date: todayStr(), real: nowHM(), waitLoc: !locDone };
     let dist = null;
@@ -580,7 +609,7 @@ function openPunch(kind){
       if ($("#view-att-emp").classList.contains("active")) renderEmployee();
     }
     LOC_CACHE = null;
-    const res = { time, distance: dist, reasons: [], status: ATT_STATUS.OK, openExit: openEx || null };
+    const res = { time, distance: dist, reasons: [], status: ATT_STATUS.OK, openExit: openEx || null, mgmtClose: !!mc };
     if (locDone && job.knownPending) { res.status = ATT_STATUS.PENDING; res.reasons = [loc ? "خارج النطاق (" + dist + " م)" : "لم يُسمح بتحديد الموقع"]; }
     // شاشة التحميل تحجب الصفحة حتى يردّ الخادم (أو تمرّ 30 ثانية / ينقطع الإنترنت فيبقى التسجيل محفوظًا على الهاتف ويُرسل لاحقًا)
     AWAITED.add(job.id);
@@ -613,7 +642,8 @@ function showPunchResult(kind, r, sending){
     html = `<div class="att-alert ok"><b>تم تسجيل ${word}</b>الساعة ${esc(attFmt12(r.time))}${r.distance !== null && r.distance !== undefined ? " — داخل نطاق المحل" : ""}.
       ${sending ? '<br><small style="opacity:.8">يُرسل للإدارة في الخلفية، ولو انقطع الإنترنت يُرسل تلقائيًا عند عودته.</small>' : ""}</div>`;
   }
-  if (kind === "out" && r.openExit) html += `<div class="att-alert warn"><b>الخروج المؤقت ما زال مفتوحًا</b>خرجت الساعة ${esc(attFmt12(r.openExit.out))} ولم تسجّل رجوعك.
+  if (kind === "out" && (r.closure || r.mgmtClose)) html += `<div class="att-alert info"><b>الإغلاق المبكر بانتظار موافقة الإدارة</b>لا يُخصم شيء من نقص ساعاتك حتى تقرر الإدارة. إن وافقت صار المطلوب حتى وقت الإغلاق، وإن رفضت يُحسب النقص بلا عذر.</div>`;
+  if (kind === "out" && r.openExit) html +=`<div class="att-alert warn"><b>الخروج المؤقت ما زال مفتوحًا</b>خرجت الساعة ${esc(attFmt12(r.openExit.out))} ولم تسجّل رجوعك.
     لم يُغلق بالانصراف، ولا يُحسب حتى تسجّل وقت رجوعك من صفحة الحضور.</div>`;
   openSheet(html + '<div class="att-btns"><button class="att-btn main" id="attResOk">حسنًا</button></div>');
   $("#attResOk").onclick = closeSheet;
@@ -686,6 +716,64 @@ function exitLines(list){
   return (list || []).map(x => `<small class="att-exit-line">🚪 ${esc(exitSpan(x))} ${exitPill(x)}${x.note ? ` <span class="att-exit-note">${esc(x.note)}</span>` : ""}</small>`).join("");
 }
 
+// ---------------------------------------------------------------------
+// الإغلاق المبكر بأمر الإدارة — الحالة (بانتظار / معتمد / مرفوض) للموظف وللإدارة
+// ---------------------------------------------------------------------
+const CL_PILL = { "بانتظار": "info", "معتمد": "ok", "مرفوض": "bad" };
+const CL_WORD = { "بانتظار": "إغلاق بانتظار موافقة الإدارة", "معتمد": "إغلاق معتمد (النقص بعذر)", "مرفوض": "إغلاق مرفوض (النقص بلا عذر)" };
+function closurePill(c, late){
+  return `<span class="att-pill ${CL_PILL[c.status] || "mute"}">${esc(CL_WORD[c.status] || c.status)}</span>${late ? ' <span class="att-pill warn">متأخر</span>' : ""}`;
+}
+// سطر الإغلاق المبكر داخل سجل يوم (r.closure من حساب الخادم)
+function closureLine(r, rules){
+  const c = r && r.closure; if (!c) return "";
+  const late = attClosureOverdue({ status: c.status, date: r.date }, todayStr(), rules || (MY && MY.rules));
+  const mine = MY && MY.emp && c.emp === MY.emp.name;
+  const extra = c.status === ATT_CLOSE.REJECTED && c.reason ? ` · السبب: ${c.reason}`
+    : c.status === ATT_CLOSE.OK && !c.covered && !mine ? " · لا يشملك (انصرفت قبل الإغلاق)"
+    : c.status === ATT_CLOSE.PENDING ? " · لا خصم حتى تقرر الإدارة" : "";
+  return `<small class="att-exit-line">🔒 إغلاق بأمر الإدارة ${esc(attFmt12(c.time))} — ${esc(mine ? "أنت" : firstName(c.emp))} ${closurePill(c, late)}<span class="att-exit-note">${esc(extra)}</span></small>`;
+}
+// إغلاق مبكر ليوم سابق (أو اليوم): تاريخ + وقت الإغلاق + ملاحظة إلزامية، ويمرّ بموافقة الإدارة
+function openCloseAdd(){
+  const today = todayStr();
+  const dateStyle = "font-family:'IBM Plex Mono',monospace;direction:ltr;text-align:center;color-scheme:dark";
+  const rules = attMergeRules(MY && MY.rules);
+  openSheet(`<h2>إغلاق مبكر بأمر الإدارة</h2>
+    <p>إذا أغلقت المحل قبل ${esc(attFmt12(rules.work_end))} بأمر الإدارة ولم تسجّله (اليوم أو في أي يوم سابق)، سجّله هنا. يجب أن يكون بعد حضورك في ذلك اليوم، ويبقى بانتظار موافقة الإدارة ولا يُخصم شيء حتى تقرر.</p>
+    <div class="att-field"><label for="attClDate">التاريخ</label><input type="date" id="attClDate" value="${today}" max="${today}" style="${dateStyle}"></div>
+    <div class="att-hint" id="attClDay" style="margin:-8px 0 12px"></div>
+    <div class="att-field"><label for="attClTime">وقت الإغلاق</label><input type="time" id="attClTime" value="" step="60"></div>
+    <div class="att-field"><label for="attClNote">من أمرك بالإغلاق ولماذا (إلزامي)</label><input type="text" id="attClNote" maxlength="200" placeholder="مثال: قال عبد الوهاب نغلق بسبب انقطاع الكهرباء"></div>
+    <div class="msg" id="attClMsg"></div>
+    <div class="att-btns"><button class="att-btn main" id="attClOk">إرسال للإدارة</button><button class="att-btn" id="attClCancel">إلغاء</button></div>`);
+  const dayRec = () => (MY.records || []).find(r => r.date === $("#attClDate").value);
+  const info = () => {
+    const v = $("#attClDate").value, r = dayRec();
+    $("#attClDay").textContent = !v ? "" : attDayName(v) + (r && r.inTime ? " — حضورك " + attFmt12(r.inTime) + (r.outTime ? " · انصراف " + attFmt12(r.outTime) : "")
+      : v.slice(0, 7) === (MY.month || today.slice(0, 7)) ? " — لا يوجد حضور مسجّل لك لهذا اليوم" : "");
+  };
+  $("#attClDate").oninput = info; $("#attClDate").onchange = info; info();
+  $("#attClCancel").onclick = closeSheet;
+  $("#attClOk").onclick = async () => {
+    const msg = $("#attClMsg"), date = $("#attClDate").value, time = normTime($("#attClTime").value), note = $("#attClNote").value.trim();
+    const err = t => { msg.textContent = t; msg.className = "msg err"; };
+    if (!date) return err("اختر التاريخ");
+    if (date > today) return err("لا يمكن تسجيل إغلاق ليوم لم يأتِ بعد");
+    const r = dayRec();
+    // تحقق مبكر إذا كان اليوم ضمن الشهر المعروض (والخادم يتحقق دائمًا ولأي شهر)
+    const e = (r || date.slice(0, 7) === MY.month) ? attClosureCheck(r, time, rules, note) : (!note ? "اكتب ملاحظة: من أمرك بالإغلاق ولماذا" : !time ? "اختر وقت الإغلاق" : "");
+    if (e) return err(e);
+    $("#attClOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
+    try {
+      const res = await guardedWrite("جارٍ إرسال طلب الإغلاق…", rid => call("emp_close_add", { date, time, note }, { rid }), { okText: "تم الإرسال" });
+      closeSheet();
+      alertMsg(`تم إرسال طلب الإغلاق المبكر للإدارة (${shortDate(date)}، ${attFmt12(res.closure.time)}). يبقى بانتظار موافقتها ولا يُخصم شيء حتى تقرر.`, "تم الإرسال");
+      refreshMe().then(() => renderEmployee()).catch(() => {});
+    } catch (e2) { err(e2.message); $("#attClOk").disabled = false; }
+  };
+}
+
 function catPill(r){
   if (r.inStatus === ATT_STATUS.LEAVE) return '<span class="att-pill lv">عطلة</span>';
   if (attIsLeaveRequest(r)) return '<span class="att-pill info">طلب عطلة — بانتظار الموافقة</span>';
@@ -719,7 +807,7 @@ function renderEmployee(syncing){
     todayHtml = `<div class="att-row" style="border:none;padding:0"><div class="l"><b>حضور ${esc(attFmt12(t.inTime))}${t.outTime ? " · انصراف " + esc(attFmt12(t.outTime)) : ""}</b>
       <small>${t.opener ? "فتحت المحل · " : ""}${t.closer ? "أغلقت المحل · " : ""}${t.outTime ? "عملت " : "عملت حتى الآن "}${attFmtDur(so)} من ${fmtHours(hrs * 60)}</small>
       ${empFlags(t).length ? `<small style="color:#FFC94D">${esc(empFlags(t).join("، "))}</small>` : ""}
-      ${t.pending ? `<small>${esc(t.pending)}</small>` : ""}</div><div class="r">${t.outTime ? catPill(t) : ""}</div></div>`;
+      ${t.pending ? `<small>${esc(t.pending)}</small>` : ""}${closureLine(t)}</div><div class="r">${t.outTime ? catPill(t) : ""}</div></div>`;
   }
   // الخروج المؤقت: اليوم «خروج مؤقت» ← ثم «رجوع»، وأي خروج بقي مفتوحًا يظهر في الأعلى لتسجيل رجوعه
   const today = todayStr();
@@ -737,7 +825,7 @@ function renderEmployee(syncing){
     <div class="att-row"><div class="l"><b>${esc(shortDate(r.date))}</b>
       <small>${r.inTime ? `<span class="times">${esc(attFmt12(r.inTime))}${r.outTime ? " – " + esc(attFmt12(r.outTime)) : ""}</span>` : ""}
       ${r.inDiff ? " · سُجّل فعليًا " + esc(attFmt12(r.inReal)) : ""}${dayBits(r).length ? " · " + esc(dayBits(r).join(" · ")) : ""}${r.deduct ? " · خصم " + fmtDays(r.deduct) + " يوم" : ""}${r.points ? " · +" + r.points + " نقطة" : ""}</small>
-      ${exitLines(r.exits)}
+      ${exitLines(r.exits)}${closureLine(r)}
       ${empFlags(r).length ? `<small style="color:#FFC94D">${esc(empFlags(r).join("، "))}</small>` : ""}
       ${r.pending ? `<small style="color:#9DB8FF">${esc(prettyReq(r.pending))}</small>` : ""}
       ${r.inTime ? `<button class="att-link" data-edit="${esc(r.id)}">طلب تعديل الوقت</button>` : ""}${r.inTime && !r.outTime && r.date < todayStr() && r.inStatus !== ATT_STATUS.REJECTED ? ` <button class="att-link" data-addout="${esc(r.date)}">أضف وقت الانصراف</button>` : ""}</div>
@@ -750,6 +838,7 @@ function renderEmployee(syncing){
     ${rangeGroups(MY.records.filter(r => r.inStatus === ATT_STATUS.CLOSED && r.date > todayStr())).map(g => `<div class="att-alert info" style="padding:10px;font-size:12.5px"><strong>الشركة مغلقة ${esc(rangeText(g.dates))}</strong>${esc(g.note.replace(/^إغلاق الشركة — /, "السبب: "))}</div>`).join("")}
     ${staleOpen.map(x => `<div class="att-alert warn" style="padding:10px;font-size:12.5px"><b>خروج مؤقت مفتوح — ${esc(shortDate(x.date))}</b>خرجت الساعة ${esc(attFmt12(x.out))} ولم تسجّل رجوعك. لا يُحسب هذا الخروج حتى تسجّل وقت الرجوع.
       <div class="att-btns"><button class="att-btn main" data-exback="${esc(x.id)}">تسجيل وقت الرجوع</button></div></div>`).join("")}
+    ${MY.monthComplete === false ? `<div class="att-alert info" style="padding:10px;font-size:12.5px"><b>الشهر غير مكتمل في الحساب</b>يوجد إغلاق مبكر بانتظار قرار الإدارة. لا يُخصم شيء من الأيام المرتبطة به حتى تقرر.</div>` : ""}
     <div class="att-box"><h3>اليوم <span class="sub">${esc(shortDate(todayStr()))}</span></h3>${todayHtml}</div>
     <div class="att-stats">
       <div class="att-stat"><span class="k">خصم الشهر</span><span class="v">${fmtDays(s.deduct)} <small>يوم</small></span></div>
@@ -760,12 +849,13 @@ function renderEmployee(syncing){
       ${s.closed ? `<div class="att-stat"><span class="k">إغلاق الشركة</span><span class="v">${s.closed} <small>أيام</small></span></div>` : ""}
       ${s.exitOkMin || s.exitPending || s.exitOpen ? `<div class="att-stat"><span class="k">خروج مؤقت بعذر</span><span class="v">${attFmtDur(s.exitOkMin || 0)}${s.exitPending || s.exitOpen ? ` <small>+${(s.exitPending || 0) + (s.exitOpen || 0)} بانتظار</small>` : ""}</span></div>` : ""}
     </div>
-    <div class="att-btns" style="margin:-4px 0 14px"><button class="att-btn" id="attAddDay">➕ نسيت التسجيل في يوم سابق</button><button class="att-btn" id="attAddLeave">🌴 طلب عطلة</button><button class="att-btn" id="attAddTrip">✈️ سفر عمل</button><button class="att-btn" id="attAddExit">🚪 إذن خروج</button></div>
+    <div class="att-btns" style="margin:-4px 0 14px"><button class="att-btn" id="attAddDay">➕ نسيت التسجيل في يوم سابق</button><button class="att-btn" id="attAddLeave">🌴 طلب عطلة</button><button class="att-btn" id="attAddTrip">✈️ سفر عمل</button><button class="att-btn" id="attAddExit">🚪 إذن خروج</button><button class="att-btn" id="attAddClose">🔒 إغلاق مبكر بأمر الإدارة</button></div>
     <div class="att-box"><h3>سجل الشهر</h3>${rows || '<div class="att-empty">لا توجد سجلات بعد</div>'}</div>`;
   $("#attAddDay").onclick = () => openAddDay("work");
   $("#attAddLeave").onclick = () => openAddDay("leave");
   $("#attAddTrip").onclick = () => openRangeSheet("trip");
   $("#attAddExit").onclick = () => openExitManual();
+  $("#attAddClose").onclick = () => openCloseAdd();
   $("#attDoIn") && ($("#attDoIn").onclick = openCheckIn);
   $("#attDoOut") && ($("#attDoOut").onclick = openCheckOut);
   $("#attDoExit") && ($("#attDoExit").onclick = () => openExitLive("out"));
@@ -1092,7 +1182,7 @@ async function refreshAdminBadge(){
   try {
     const d = await call("admin_month", {});
     ADM = d; lsSet(LS_ADM, d);
-    const n = pendingItems(d.records).length + (d.deviceRequests || []).length + (d.exitsPending || []).length, b = $("#attPendingBadge");
+    const n = pendingItems(d.records).length + (d.deviceRequests || []).length + (d.exitsPending || []).length + (d.closuresPending || []).length, b = $("#attPendingBadge");
     if (b) { b.textContent = n; b.style.display = n ? "" : "none"; }
   } catch (e) {}
 }
@@ -1114,7 +1204,21 @@ function renderAdmin(syncing){
   const devReq = d.deviceRequests || [];
   // أذونات الخروج المعلّقة (بانتظار) والمفتوحة — من كل الأشهر، الأقدم أولًا
   const exPend = (d.exitsPending || []).slice().sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : attToMin(a.out) - attToMin(b.out));
-  const pendCount = pend.length + devReq.length + exPend.length;
+  const clPend = d.closuresPending || [];
+  const pendCount = pend.length + devReq.length + exPend.length + clPend.length;
+  // الإغلاق المبكر بأمر الإدارة: القرار لدور «الإدارة» فقط (والخادم يتحقق أيضًا)
+  const clHtml = clPend.map(c => {
+    const covered = c.date.slice(0, 7) === d.month ? d.records.filter(r => r.date === c.date && r.closure && r.closure.covered && r.inTime) : [];
+    const sub = [shortDate(c.date) + (c.date.slice(0, 7) !== d.month ? " (" + attMonthTitle(c.date.slice(0, 7)) + ")" : ""),
+      "أغلق الساعة " + attFmt12(c.time), c.source === "يدوي" ? "أُدخل ليوم سابق" : "تسجيل حي", c.note ? "الملاحظة: " + c.note : ""].filter(Boolean).join(" · ");
+    return `<div class="att-row" style="display:block"><div class="l"><b>${esc(c.emp)} — إغلاق مبكر بأمر الإدارة</b> ${c.late ? '<span class="att-pill warn">متأخر</span>' : ""}<small>${esc(sub)}</small>
+      ${covered.length ? `<small>يشمل من بقي حتى الإغلاق: ${esc(covered.map(r => firstName(r.emp) + (r.shortMin ? " (نقص " + attFmtDur(r.shortMin) + ")" : " (لا نقص)")).join("، "))}</small>` : ""}
+      <small>عند الموافقة: المطلوب في ذلك اليوم حتى وقت الإغلاق لكل من بقي حتى الإغلاق، ويُحسب نقصه بعذر. وعند الرفض يُحسب بلا عذر.</small></div>
+      ${d.canDecideClose === false ? '<div class="att-hint" style="margin-top:6px">القرار لدور «الإدارة» فقط — حسابك مسجّل كموظف يُحسب حضوره.</div>'
+        : `<div class="att-btns"><button class="att-btn ok" data-cldec="approve" data-clid="${esc(c.id)}">موافقة</button><button class="att-btn bad" data-cldec="reject" data-clid="${esc(c.id)}">رفض</button></div>`}</div>`;
+  }).join("");
+  const clBox = clHtml ? `<div class="att-box"><h3>إغلاق مبكر بانتظار الإدارة <span class="sub">${clPend.length}</span></h3>${clHtml}</div>` : "";
+  const monthClose = (d.closures || []).slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
   const exHtml = exPend.map(x => {
     const open = x.status === ATT_EXIT.OPEN;
     const sub = [shortDate(x.date) + (x.date.slice(0, 7) !== d.month ? " (" + attMonthTitle(x.date.slice(0, 7)) + ")" : ""),
@@ -1162,7 +1266,12 @@ function renderAdmin(syncing){
 
   // محتوى كل قسم — يُعرض في شاشة مستقلة عند الضغط على أمره في القائمة
   ADM_PARTS = { devReq, rules,
-    pending: (devHtml + pendHtml || !exBox ? `<div class="att-box">${devHtml + pendHtml || '<div class="att-empty" style="padding:6px">لا توجد طلبات معلّقة</div>'}</div>` : "") + exBox,
+    pending: (devHtml + pendHtml || (!exBox && !clBox) ? `<div class="att-box">${devHtml + pendHtml || '<div class="att-empty" style="padding:6px">لا توجد طلبات معلّقة</div>'}</div>` : "") + exBox + clBox,
+    closes: clBox + `<div class="att-box"><h3>الإغلاق المبكر هذا الشهر <span class="sub">${monthClose.length}</span></h3>
+      ${monthClose.map(c => `<div class="att-row" data-person="${esc(c.emp)}" style="cursor:pointer"><div class="l"><b>${esc(c.emp)} — ${esc(shortDate(c.date))}</b>
+        <small>أغلق الساعة ${esc(attFmt12(c.time))} · ${esc(c.source === "يدوي" ? "أُدخل ليوم سابق" : "تسجيل حي")}${c.note ? " · " + esc(c.note) : ""}</small>
+        ${c.status === ATT_CLOSE.REJECTED && c.reason ? `<small>سبب الرفض: ${esc(c.reason)}</small>` : ""}${c.by ? `<small>القرار: ${esc(c.by)} · ${esc(c.at)}</small>` : ""}</div>
+        <div class="r">${closurePill(c, c.late)}</div></div>`).join("") || '<div class="att-empty" style="padding:6px">لا يوجد إغلاق مبكر هذا الشهر</div>'}</div>`,
     exits: exBox + `<div class="att-box"><h3>أذونات الخروج هذا الشهر <span class="sub">${monthExits.length}</span></h3>
       ${monthExits.map(x => `<div class="att-row" data-person="${esc(x.emp)}" style="cursor:pointer"><div class="l"><b>${esc(x.emp)} — ${esc(shortDate(x.date))}</b>
         <small>${esc(exitSpan(x))} · ${esc(x.source === "يدوي" ? "إدخال يدوي" : "تسجيل حي")}${x.note ? " · " + esc(x.note) : ""}</small>
@@ -1191,10 +1300,12 @@ function renderAdmin(syncing){
   body.innerHTML = `
     ${syncing ? '<div class="att-hint" style="margin:0 0 8px"><span class="spinner"></span> جارِ التحديث…</div>' : ""}
     <select class="att-month" id="attMonthSel" aria-label="الشهر">${months.map(m => `<option value="${m}" ${m === d.month ? "selected" : ""}>${esc(attMonthTitle(m))}</option>`).join("")}</select>
+    ${d.monthComplete === false ? `<div class="att-alert info" style="padding:10px;font-size:12.5px"><b>الشهر غير مكتمل في الحساب</b>${d.pendingClosures} إغلاق مبكر بانتظار قرار الإدارة. لا يُعدّ الشهر مكتملًا حتى تُحسم كل الطلبات المعلقة فيه، والخصومات المرتبطة بها معلّقة.</div>` : ""}
     ${quick ? `<div class="att-box att-quick-box"><h3>خصومات الشهر <span class="sub">اضغط على الموظف لسجله</span></h3>${quick}</div>` : ""}
     <div class="list">
       ${cmd("pending", ICON.clock, "بانتظار الموافقة", pendCount ? "طلبات تحتاج قرارك" : "لا توجد طلبات معلّقة", pendCount)}
       ${cmd("exits", ICON.log, "أذونات الخروج", exPend.length ? "خروج مؤقت ينتظر قرارك أو لم يُغلق" : "الخروج المؤقت أثناء الدوام هذا الشهر: " + monthExits.length, exPend.length)}
+      ${cmd("closes", ICON.log, "الإغلاق المبكر بأمر الإدارة", clPend.length ? "إغلاق ينتظر قرار الإدارة" + (clPend.some(c => c.late) ? " — بعضها متأخر" : "") : "المسجَّل هذا الشهر: " + monthClose.length, clPend.length, clPend.some(c => c.late) ? "warn" : "")}
       ${cmd("eval", ICON.users, "تقييم الموظفين", "الخصم، التأخير، الغياب والنقاط لكل موظف")}
       ${cmd("grid", ICON.sheet, "الحضور اليومي", "جدول أيام الشهر لكل الموظفين")}
       ${alerts.length ? cmd("notes", ICON.pin, "ملاحظات للتفحص", "فرق بين الوقت المختار ووقت التسجيل الفعلي", alerts.length, "warn") : ""}
@@ -1222,7 +1333,7 @@ function renderAdmin(syncing){
 // أقسام الإدارة: كل أمر في القائمة يفتح شاشة تفاصيله (وزر الرجوع يعيدك للقائمة)
 // ---------------------------------------------------------------------
 let ADM_PARTS = null, SEC = null;
-const SEC_TITLES = { pending: "بانتظار الموافقة", exits: "أذونات الخروج", eval: "تقييم الموظفين", grid: "الحضور اليومي", notes: "ملاحظات للتفحص", shop: "فتح وإغلاق المحل", spans: "إغلاق الشركة وسفر العمل" };
+const SEC_TITLES = { pending: "بانتظار الموافقة", exits: "أذونات الخروج", closes: "الإغلاق المبكر بأمر الإدارة", eval: "تقييم الموظفين", grid: "الحضور اليومي", notes: "ملاحظات للتفحص", shop: "فتح وإغلاق المحل", spans: "إغلاق الشركة وسفر العمل" };
 function openSection(key){ SEC = key; showView("att-sec"); renderSection(); }
 function renderSection(){
   const body = $("#attSecBody");
@@ -1248,6 +1359,7 @@ function bindAdmin(body){
   });
   body.querySelectorAll("[data-dec]").forEach(btn => btn.onclick = () => decide(btn.dataset.id, btn.dataset.dec));
   body.querySelectorAll("[data-exdec]").forEach(btn => btn.onclick = () => decideExit(btn.dataset.exid, btn.dataset.exdec));
+  body.querySelectorAll("[data-cldec]").forEach(btn => btn.onclick = () => decideClose(btn.dataset.clid, btn.dataset.cldec));
   body.querySelectorAll("[data-dev]").forEach(btn => btn.onclick = async () => {
     const x = devReq.find(v => v.deviceId === btn.dataset.devid && String(v.empId) === btn.dataset.emp);
     const ok = btn.dataset.dev === "approve";
@@ -1351,6 +1463,32 @@ async function decideExit(id, decision){
   catch (e) { showErr(e); }
 }
 
+// قرار الإدارة على إغلاق مبكر: الموافقة بتأكيد، والرفض بسبب قصير إلزامي يظهر للموظف
+async function decideClose(id, decision){
+  const c = (ADM.closuresPending || []).find(x => x.id === id); if (!c) return;
+  const what = `${c.emp} — ${shortDate(c.date)}، أغلق الساعة ${attFmt12(c.time)}`;
+  const send = async (reason) => {
+    const ok = decision === "approve";
+    try { await guardedWrite("جارٍ حفظ القرار…", rid => call("admin_close_decide", { id, decision, reason }, { rid }), { okText: ok ? "تمت الموافقة" : "تم الرفض" }); closeSheet(); await reloadAfterChange(); }
+    catch (e) { showErr(e); }
+  };
+  if (decision === "approve") {
+    if (typeof showConfirm === "function" && !(await showConfirm(`الموافقة على إغلاق ${what}؟\nيصير المطلوب في ذلك اليوم حتى وقت الإغلاق لكل من بقي حتى الإغلاق، ويُحسب نقصهم بعذر، ويُعاد حساب اليوم والشهر.\nسيُسجَّل القرار باسمك في سجل التعديلات.`, { title: "تأكيد", okText: "نعم" }))) return;
+    return send("");
+  }
+  openSheet(`<h2>رفض الإغلاق المبكر</h2><p>${esc(what)}</p>
+    <div class="att-field"><label for="attClReason">سبب الرفض (يظهر للموظف)</label><input type="text" id="attClReason" maxlength="200" placeholder="مثال: لم يصدر أمر بالإغلاق"></div>
+    <div class="att-hint">عند الرفض يُحسب نقص الساعات بلا عذر حسب اللائحة.</div>
+    <div class="msg" id="attClRejMsg"></div>
+    <div class="att-btns"><button class="att-btn bad" id="attClRejOk">تأكيد الرفض</button><button class="att-btn" id="attClRejNo">رجوع</button></div>`);
+  $("#attClRejNo").onclick = closeSheet;
+  $("#attClRejOk").onclick = () => {
+    const reason = $("#attClReason").value.trim();
+    if (!reason) { const m = $("#attClRejMsg"); m.textContent = "اكتب سببًا قصيرًا للرفض"; m.className = "msg err"; return; }
+    send(reason);
+  };
+}
+
 // جدول الأيام الملوّن: صف لكل موظف، عمود لكل يوم
 function heatGrid(d, rules){
   const [y, m] = d.month.split("-").map(Number);
@@ -1412,7 +1550,7 @@ function renderPerson(){
     if (r.points) bits.push("+" + r.points + " نقطة");
     return `<div class="att-row${r.bigDiff ? " att-row-diff" : ""}" data-id="${esc(r.id)}" style="cursor:pointer"><div class="l"><b>${esc(shortDate(r.date))}</b>
       <small>${esc(bits.join(" · "))}</small>
-      ${exitLines(r.exits)}
+      ${exitLines(r.exits)}${closureLine(r, rules)}
       ${r.flags && r.flags.length ? `<small style="color:#FFC94D">${esc(r.flags.join("، "))}</small>` : ""}
       ${r.pending ? `<small style="color:#9DB8FF">${esc(r.pending)}</small>` : ""}
       ${r.stay ? `<small style="color:#A6E8BC">${esc(r.stay)}</small>` : ""}

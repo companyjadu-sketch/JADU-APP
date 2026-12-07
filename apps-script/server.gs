@@ -35,6 +35,13 @@ var EXIT_COLS = ["id","الموظف","التاريخ","وقت الخروج","و�
 var EXIT_KEYS = ["id","emp","date","out","back","dur","note","status","real","by","at","source"];
 var EXIT_TEXT_KEYS = ["date","out","back","real","at"];
 var EXIT_SRC_LIVE = "حي", EXIT_SRC_MANUAL = "يدوي";
+// ورقة «الإغلاق المبكر» — إغلاق المحل قبل نهاية الدوام بأمر الإدارة (تُنشأ تلقائيًا عند أول استخدام)
+var SH_CLOSE = "الإغلاق المبكر";
+var CLOSE_COLS = ["id","الموظف (المغلِق)","التاريخ","وقت الإغلاق","الملاحظة","الحالة","سبب الرفض","وقت الطلب الفعلي","من قرر","وقت القرار","المصدر"];
+var CLOSE_KEYS = ["id","emp","date","time","note","status","reason","real","by","at","source"];
+var CLOSE_TEXT_KEYS = ["date","time","real","at"];
+// القرار على الإغلاق المبكر لدور «الإدارة» فقط: بريد من يُحسب حضوره (أدمن/موظف) لا يُقبل منه قرار أبدًا (التحقق في الخادم)
+var STAFF_EMAILS = ["islam.aljhani@gmail.com"];
 var SUMMARY_COL = COLS.length + 2; // ملخص الشهر يُكتب يسار الجدول بعمودين فاضيين
 
 // ---------------------------------------------------------------------
@@ -140,14 +147,18 @@ var API = {
     var all = readMonth_(mk);
     var myExits = readExits_().filter(function(x){ return x.emp === emp.name; });
     var monthExits = myExits.filter(function(x){ return attMonthKey(x.date) === mk; });
-    var res = attComputeMonth(all.filter(function(r){ return r.emp === emp.name; }), rules, monthExits);
+    var allCl = monthClosures_(mk);
+    var res = attComputeMonth(all.filter(function(r){ return r.emp === emp.name; }), rules, monthExits, allCl);
     var today = res.records.filter(function(r){ return r.date === now.date; })[0] || null;
+    // الإغلاقات التي تخصّه فقط: أغلقها هو، أو كان حاضرًا في ذلك اليوم
+    var myDays = {}; res.records.forEach(function(r){ if (r.inTime) myDays[r.date] = true; });
+    var myCl = allCl.filter(function(c){ return c.emp === emp.name || myDays[c.date]; }).map(function(c){ return closurePublic_(c, now.date, rules); });
     var todays = all.filter(function(r){ return r.date === now.date; });
     return { emp: { id: emp.id, name: emp.name, hours: attHoursFor(emp.name, rules) }, now: now, rules: publicRules_(rules), today: today,
              openedBy: todays.filter(function(r){ return r.opener; }).map(function(r){ return r.emp; }),
              closedBy: todays.filter(function(r){ return r.closer; }).map(function(r){ return r.emp; }),
              records: res.records, summary: res.summary[emp.name] || null, month: mk,
-             exits: monthExits.map(exitPublic_),
+             exits: monthExits.map(exitPublic_), closures: myCl, monthComplete: res.monthComplete,
              // أي خروج مفتوح (حتى من شهر سابق) يظهر للموظف ليسجّل رجوعه
              openExits: myExits.filter(function(x){ return x.status === ATT_EXIT.OPEN; }).map(exitPublic_) };
   },
@@ -191,10 +202,18 @@ var API = {
     var dayExits = readExits_().filter(function(x){ return x.emp === emp.name && x.date === now.date; });
     exitsBeforeOut_(dayExits, requested);
     var openExit = dayExits.filter(function(x){ return x.status === ATT_EXIT.OPEN; })[0] || null;
+    // الإغلاق بأمر الإدارة: يُتحقق منه كاملًا قبل كتابة الانصراف حتى لا يُحفظ نصفه
+    var mgmtNote = String(req.closeNote || "").trim(), closeAll = null, closePrep = null;
+    if (req.mgmtClose) {
+      var cerr = attClosureCheck(rec, requested, rules, mgmtNote);
+      if (cerr) throw new Error(cerr);
+      closeAll = readClosures_();
+      closePrep = prepClosure_(closeAll, emp.name, now.date, requested);
+    }
     var dist = locDistance_(req, rules);
     var d = attDecideStatus({ distance: dist, requested: requested, real: now.time }, rules);
     rec.outTime = requested; rec.outReal = now.time; rec.outDist = dist === null ? "" : dist; rec.outStatus = d.status;
-    rec.closer = !!req.closer;
+    rec.closer = !!req.closer || !!req.mgmtClose;
     var after = attToMin(requested) - attToMin(rules.work_end);
     rec.stay = req.stay && after > 0 ? "طلب نقاط: بقي " + after + " دقيقة لخدمة زبون" : "";
     var parts = []; if (rec.pending) parts.push(rec.pending);
@@ -202,8 +221,35 @@ var API = {
     rec.pending = parts.join(" | ");
     rec.note = joinNote_(joinNote_(rec.note, req.note), now.lateNote);
     writeRecord_(rec);
+    var closure = null;
+    if (req.mgmtClose) {
+      closure = closePrep.existing || newClosure_(emp.name, now.date, requested, mgmtNote, EXIT_SRC_LIVE, now);
+      if (!closePrep.existing) writeClosure_(closure);
+    }
     markDirty_(now.date.slice(0, 7));
-    return { status: d.status, reasons: d.reasons, distance: dist, time: requested, openExit: openExit ? exitPublic_(openExit) : null };
+    return { status: d.status, reasons: d.reasons, distance: dist, time: requested, openExit: openExit ? exitPublic_(openExit) : null,
+             closure: closure ? closurePublic_(closure, now.date, rules) : null };
+  },
+
+  // إغلاق مبكر بأمر الإدارة ليوم سابق (أو اليوم) — بلا حد لعدد الأيام للخلف، ويمرّ بنفس موافقة الإدارة. الملاحظة إلزامية.
+  emp_close_add: function(req){
+    var emp = authEmployee_(req), rules = getRules_(), now = nowParts_();
+    var date = String(req.date || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("اختر التاريخ");
+    if (date > now.date) throw new Error("لا يمكن تسجيل إغلاق ليوم لم يأتِ بعد");
+    if (!attIsWorkday(date, rules)) throw new Error("هذا اليوم عطلة أسبوعية");
+    var time = validTime_(req.time);
+    var note = String(req.note || "").trim();
+    var rec = readMonth_(attMonthKey(date)).filter(function(r){ return r.emp === emp.name && r.date === date; })[0];
+    var err = attClosureCheck(rec, time, rules, note);
+    if (err) throw new Error(err);
+    var all = readClosures_();
+    var prep = prepClosure_(all, emp.name, date, time);
+    if (prep.existing) return { closure: closurePublic_(prep.existing, now.date, rules), duplicate: true }; // نفس الطلب أُرسل ثانيةً
+    var c = newClosure_(emp.name, date, time, note, date === now.date ? EXIT_SRC_LIVE : EXIT_SRC_MANUAL, now);
+    writeClosure_(c);
+    markDirty_(attMonthKey(date));
+    return { closure: closurePublic_(c, now.date, rules) };
   },
 
   // ---------------- الخروج المؤقت ----------------
@@ -391,12 +437,22 @@ var API = {
     getEmployees_().forEach(function(x){ if (!x.counted) mgmt[x.name] = true; });
     var allExits = readExits_().filter(function(x){ return !mgmt[x.emp]; });
     var monthExits = allExits.filter(function(x){ return attMonthKey(x.date) === mk; });
-    var res = attComputeMonth(readMonth_(mk), rules, monthExits);
+    var nowP = nowParts_();
+    var allCl = readClosures_().filter(function(c){ return !mgmt[c.emp]; });
+    var monthCl = monthClosures_(mk, allCl);
+    var res = attComputeMonth(readMonth_(mk), rules, monthExits, monthCl);
     var devs = getDevices_();
     var recs = res.records.filter(function(r){ return !mgmt[r.emp]; });
     var summ = {}; Object.keys(res.summary || {}).forEach(function(k){ if (!mgmt[k]) summ[k] = res.summary[k]; });
     return { month: mk, records: recs, summary: summ, rules: rules, canEditRoles: ROLE_EDITORS.indexOf(who) !== -1,
              exits: monthExits.map(exitPublic_),
+             // الإغلاق المبكر: طلبات الشهر، والمعلّقة من كل الأشهر (الأقدم أولًا، وعليها علامة «متأخر» بعد نهاية يوم العمل التالي)
+             closures: monthCl.map(function(c){ return closurePublic_(c, nowP.date, rules); }),
+             closuresPending: allCl.filter(function(c){ return c.status === ATT_CLOSE.PENDING; })
+               .sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; })
+               .map(function(c){ return closurePublic_(c, nowP.date, rules); }),
+             monthComplete: res.monthComplete, pendingClosures: res.pendingClosures,
+             canDecideClose: STAFF_EMAILS.indexOf(who) === -1,
              // أذونات الخروج المعلّقة والمفتوحة من كل الأشهر (الإدخال اليدوي بلا حد زمني للخلف)
              exitsPending: allExits.filter(function(x){ return x.status === ATT_EXIT.PENDING || x.status === ATT_EXIT.OPEN; }).map(exitPublic_),
              employees: getEmployees_().map(function(x){
@@ -531,6 +587,33 @@ var API = {
     recalcMonth_(attMonthKey(x.date));
     log_(who, ok ? "موافقة على خروج مؤقت" : "رفض خروج مؤقت", x.emp + " — " + x.date + ": " + x.out + " → " + x.back + " (" + x.dur + " د، " + x.source + ")",
          ok ? "بعذر — يُنقص الساعات المطلوبة" : "يُحسب نقص ساعات", x.note || "");
+    return { ok: true };
+  },
+
+  // قرار الإدارة على إغلاق مبكر: approve | reject (الرفض يتطلب سببًا قصيرًا يظهر للموظف).
+  // لا يُقبل القرار إلا من دور «الإدارة» — بريد من يُحسب حضوره (STAFF_EMAILS) مرفوض دائمًا، فلا يوافق أحد على إغلاقه بنفسه.
+  admin_close_decide: function(req){
+    var who = authAdmin_(req), now = nowParts_(), rules = getRules_();
+    if (STAFF_EMAILS.indexOf(who) !== -1) throw new Error("القرار على الإغلاق المبكر لدور «الإدارة» فقط — هذا الحساب مسجّل كموظف يُحسب حضوره");
+    var c = readClosures_().filter(function(x){ return x.id === String(req.id || ""); })[0];
+    if (!c) throw new Error("الطلب غير موجود");
+    if (req.decision !== "approve" && req.decision !== "reject") throw new Error("قرار غير معروف");
+    var ok = req.decision === "approve";
+    var reason = String(req.reason || "").trim().slice(0, 200);
+    if (!ok && !reason) throw new Error("اكتب سبب الرفض — يظهر للموظف");
+    // القرار نفسه نُفِّذ من قبل (ضغطتان): نجاح بلا كتابة ولا سجل مكرر
+    if (c.status === (ok ? ATT_CLOSE.OK : ATT_CLOSE.REJECTED)) return { ok: true, duplicate: true };
+    if (c.status !== ATT_CLOSE.PENDING) throw new Error("تمت معالجة هذا الطلب من قبل (" + c.status + ")");
+    if (ok) {
+      // لا يُعتمد إغلاق ليوم فيه إغلاق معتمد آخر
+      var other = readClosures_().filter(function(x){ return x.id !== c.id && x.date === c.date && x.status === ATT_CLOSE.OK; })[0];
+      if (other) throw new Error("يوجد إغلاق معتمد لهذا اليوم من " + other.emp + " (" + attFmt12(other.time) + ")");
+    }
+    c.status = ok ? ATT_CLOSE.OK : ATT_CLOSE.REJECTED; c.reason = ok ? "" : reason; c.by = who; c.at = now.date + " " + now.time;
+    writeClosure_(c);
+    recalcMonth_(attMonthKey(c.date)); // يُعاد حساب اليوم والشهر فورًا
+    log_(who, ok ? "موافقة على إغلاق مبكر" : "رفض إغلاق مبكر", c.emp + " — " + c.date + ": إغلاق " + c.time,
+         ok ? "بعذر — المطلوب حتى وقت الإغلاق لكل من بقي" : "يُحسب النقص بلا عذر", ok ? (c.note || "") : reason);
     return { ok: true };
   },
 
@@ -865,7 +948,7 @@ function writeRecord_(rec){
 function recalcMonth_(mk){
   PropertiesService.getScriptProperties().deleteProperty("dirty_" + mk);
   var sh = monthSheet_(mk, false); if (!sh) return;
-  var res = attComputeMonth(readMonth_(mk), getRules_(), readExits_().filter(function(x){ return attMonthKey(x.date) === mk; }));
+  var res = attComputeMonth(readMonth_(mk), getRules_(), readExits_().filter(function(x){ return attMonthKey(x.date) === mk; }), monthClosures_(mk));
   var byId = {}; res.records.forEach(function(r){ byId[r.id] = r; });
   var last = sh.getLastRow();
   if (last > 1) {
@@ -878,11 +961,12 @@ function recalcMonth_(mk){
   }
   // ملخص الشهر
   var head = ["الموظف","أيام الحضور","ساعات العمل","المطلوب","أيام فتح المحل","أيام الإغلاق","منتظم","16–30 د","31–60 د","أكثر من ساعة","سماح شهري","عذر طارئ","غياب","غياب بعذر","أيام العطل","سفر عمل","إغلاق الشركة","بانتظار الموافقة","مجموع الخصم (يوم)","النقاط","التقييم","فروق الوقت","ملاحظة للإدارة",
-              "خروج مؤقت بعذر (د)","خروج مؤقت مرفوض (د)","خروج بانتظار/مفتوح"];
+              "خروج مؤقت بعذر (د)","خروج مؤقت مرفوض (د)","خروج بانتظار/مفتوح","نقص بعذر إغلاق مبكر (د)","أيام معلّقة بإغلاق مبكر","حالة الشهر"];
   var rows = Object.keys(res.summary).map(function(k){
     var s = res.summary[k];
     return [s.emp, s.present, attFmtDur(s.workedMin), attFmtDur(s.reqMin), s.openDays, s.closeDays, s.onTime, s.t2, s.t3, s.t4, s.allowance, s.excuse, s.absent, s.absentExcused, s.leave, s.trip, s.closed, s.pending, s.deduct, s.points, s.rating, s.diffCount, s.diffAlert,
-            s.exitOkMin, s.exitBadMin, s.exitPending + s.exitOpen];
+            s.exitOkMin, s.exitBadMin, s.exitPending + s.exitOpen, s.closeExcusedMin || 0, s.closeHeld || 0,
+            res.monthComplete ? "مكتمل" : "غير مكتمل — " + res.pendingClosures + " إغلاق مبكر بانتظار الإدارة"];
   });
   sh.getRange(1, SUMMARY_COL, Math.max(sh.getMaxRows(), 2), head.length + 4).clearContent();
   sh.getRange(1, SUMMARY_COL, 1, head.length).setValues([head]).setFontWeight("bold").setBackground("#E10A1E").setFontColor("#FFFFFF");
@@ -943,6 +1027,67 @@ function writeExit_(x){
 function exitPublic_(x){
   var o = {}; EXIT_KEYS.forEach(function(k){ o[k] = x[k]; }); return o;
 }
+// ---------------------------------------------------------------------
+// الإغلاق المبكر بأمر الإدارة — ورقة واحدة لكل الأشهر (تُنشأ تلقائيًا عند أول قراءة)
+// ---------------------------------------------------------------------
+function closeSheet_(){
+  var ss = ss_(), sh = ss.getSheetByName(SH_CLOSE);
+  if (!sh) {
+    sh = ss.insertSheet(SH_CLOSE);
+    sh.setRightToLeft(true);
+    sh.getRange(1, 1, 1, CLOSE_COLS.length).setValues([CLOSE_COLS]).setFontWeight("bold").setBackground("#1F3A5F").setFontColor("#FFFFFF");
+    sh.setFrozenRows(1);
+    sh.hideColumns(1);
+    sh.getRange("C:D").setNumberFormat("@"); sh.getRange("H:H").setNumberFormat("@"); sh.getRange("J:J").setNumberFormat("@");
+  }
+  return sh;
+}
+function readClosures_(){
+  var sh = closeSheet_(), last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, CLOSE_KEYS.length).getDisplayValues().map(function(r, i){
+    if (!String(r[0]).trim()) return null;
+    var o = { row: i + 2 };
+    CLOSE_KEYS.forEach(function(k, j){ o[k] = String(r[j] == null ? "" : r[j]).trim(); });
+    o.time = validTime_(o.time) || "";
+    return o;
+  }).filter(function(o){ return o; });
+}
+function writeClosure_(c){
+  var sh = closeSheet_();
+  var row = CLOSE_KEYS.map(function(k){
+    var v = c[k];
+    if (v === undefined || v === null || v === "") return "";
+    return CLOSE_TEXT_KEYS.indexOf(k) !== -1 ? "'" + v : v;
+  });
+  var rowNum = c.row || sh.getLastRow() + 1;
+  sh.getRange(rowNum, 1, 1, CLOSE_KEYS.length).setValues([row]);
+  c.row = rowNum;
+}
+function closurePublic_(c, today, rules){
+  var o = {}; CLOSE_KEYS.forEach(function(k){ o[k] = c[k]; });
+  o.late = attClosureOverdue(c, today, rules);
+  return o;
+}
+// طلب الإغلاق القائم ليوم (غير المرفوض) — يوم واحد = إغلاق واحد
+function activeClosure_(all, date){
+  return all.filter(function(c){ return c.date === date && c.status !== ATT_CLOSE.REJECTED; })[0] || null;
+}
+// يجهّز طلب إغلاق جديد: يرجع { existing } إذا كان نفس الطلب أُرسل ثانيةً، ويرمي خطأ إذا لليوم إغلاق آخر
+function prepClosure_(all, empName, date, time){
+  var cur = activeClosure_(all, date);
+  if (!cur) return { existing: null };
+  if (cur.emp === empName && cur.time === time) return { existing: cur };
+  throw new Error("يوجد طلب إغلاق مبكر لهذا اليوم (" + cur.emp + " — " + attFmt12(cur.time) + " — " + cur.status + ")");
+}
+function newClosure_(empName, date, time, note, source, now){
+  return { id: Utilities.getUuid().slice(0, 8), emp: empName, date: date, time: time, note: String(note || "").trim().slice(0, 200),
+           status: ATT_CLOSE.PENDING, reason: "", real: (source === EXIT_SRC_LIVE ? "إغلاق " : "طلب ") + now.date + " " + now.time, by: "", at: "", source: source };
+}
+function monthClosures_(mk, all){
+  return (all || readClosures_()).filter(function(c){ return attMonthKey(c.date) === mk; });
+}
+
 // الانصراف لازم يكون بعد كل خروج مسجّل في نفس اليوم (المرفوض لا يُحسب)
 function exitsBeforeOut_(dayExits, outTime){
   var o = attToMin(outTime);
@@ -1073,6 +1218,7 @@ function setup(){
     l.getRange(1, 1, 1, 6).setValues([["التاريخ والوقت","من قام بالتعديل","نوع التعديل","القيمة القديمة","القيمة الجديدة","ملاحظة"]]).setFontWeight("bold");
   }
   exitSheet_(); // «أذونات الخروج» (تُنشأ أيضًا تلقائيًا مع أول خروج)
+  closeSheet_(); // «الإغلاق المبكر» (تُنشأ أيضًا تلقائيًا مع أول قراءة أو طلب — لا خطوة يدوية)
   // مشغّل يومي لتسجيل الغياب الساعة 9 مساءً بتوقيت ليبيا
   var has = ScriptApp.getProjectTriggers().some(function(t){ return t.getHandlerFunction() === "markAbsences"; });
   if (!has) ScriptApp.newTrigger("markAbsences").timeBased().atHour(21).everyDays(1).inTimezone(TZ).create();
