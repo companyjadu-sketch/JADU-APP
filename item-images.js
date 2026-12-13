@@ -219,6 +219,7 @@ const ITEM_IMAGES = {
   "2530": "images/shared/net-celik-helvane-tencere-kapakli-1103-a1-e71.jpg",
   "2532": "images/shared/net-celik-helvane-tencere-kapakli-1103-a1-e71.jpg",
   "3249": "images/3249.jpg?v=20261213215937",
+  "3248": "images/3248.jpg?v=20261213215943",
 };
 
 // صور حسب الموديل المكتوب في اسم الصنف (مثل "مريول 236")
