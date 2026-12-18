@@ -112,49 +112,6 @@ function attExitCheck(rec, list, x){
   return "";
 }
 
-// ---------------------------------------------------------------------
-// الإغلاق المبكر بأمر الإدارة
-//   • بانتظار: لا يُخصم شيء من النقص المرتبط بالإغلاق حتى تقرر الإدارة (ولا يُرفض تلقائيًا أبدًا)
-//   • معتمد: المطلوب لذلك اليوم يصير «حتى وقت الإغلاق» لكل من بقي حتى الإغلاق (المغلِق وغيره) فيصير النقص بعذر
-//   • مرفوض: لا أثر — النقص بلا عذر حسب اللائحة (والسبب يظهر للموظف)
-// closures: [{id, emp, date, time, note, status, reason, real, by, at, source}]
-// ---------------------------------------------------------------------
-var ATT_CLOSE = { PENDING: "بانتظار", OK: "معتمد", REJECTED: "مرفوض" };
-// الطلب المعتبر لكل يوم: المعتمد أولًا ثم المعلّق، والمرفوض إن لم يوجد غيره
-function attClosureIndex(closures){
-  var idx = {}, rank = function(c){ return c.status === ATT_CLOSE.OK ? 3 : c.status === ATT_CLOSE.PENDING ? 2 : 1; };
-  (closures || []).forEach(function(c){
-    var cur = idx[c.date];
-    if (!cur || rank(c) > rank(cur)) idx[c.date] = c;
-  });
-  return idx;
-}
-// يوم العمل التالي بعد تاريخ (بحسب أيام العمل في القواعد)
-function attNextWorkday(dateStr, rules){
-  var d = attParseDate(dateStr), p2 = function(n){ return (n < 10 ? "0" : "") + n; };
-  for (var i = 0; i < 14; i++) {
-    d.setDate(d.getDate() + 1);
-    var s = d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate());
-    if (attIsWorkday(s, rules)) return s;
-  }
-  return dateStr;
-}
-// «متأخر»: طلب ما زال بانتظار الإدارة بعد نهاية يوم العمل التالي ليوم الإغلاق
-function attClosureOverdue(c, today, rulesIn){
-  if (!c || c.status !== ATT_CLOSE.PENDING) return false;
-  return String(today) > attNextWorkday(c.date, attMergeRules(rulesIn));
-}
-// يتحقق من طلب إغلاق (حي أو ليوم سابق): ملاحظة إلزامية، بعد حضور المغلِق وقبل نهاية الدوام. يرجع نص الخطأ أو ""
-function attClosureCheck(rec, time, rulesIn, note){
-  var rules = attMergeRules(rulesIn), t = attToMin(time), end = attToMin(rules.work_end);
-  if (!String(note || "").trim()) return "اكتب ملاحظة: من أمرك بالإغلاق ولماذا";
-  if (t === null) return "اختر وقت الإغلاق";
-  if (!rec || !rec.inTime) return "لا يوجد حضور مسجّل لك في هذا اليوم — الإغلاق المبكر يكون بعد حضورك";
-  if (t <= attToMin(rec.inTime)) return "وقت الإغلاق لازم يكون بعد وقت حضورك (" + attFmt12(rec.inTime) + ")";
-  if (t >= end) return "وقت الإغلاق لازم يكون قبل نهاية الدوام (" + attFmt12(rules.work_end) + ")";
-  return "";
-}
-
 function attMergeRules(r){
   var out = {}, k;
   for (k in ATT_DEFAULT_RULES) out[k] = ATT_DEFAULT_RULES[k];
@@ -231,10 +188,10 @@ function attIsAbsent(r){
 // records: [{date, emp, inTime, inStatus, outTime, outStatus, opener, closer, allowance, excuse, points, ...}]
 // exits (اختياري): أذونات الخروج المؤقت لنفس الشهر — انظر attExitIndex
 // ---------------------------------------------------------------------
-function attComputeMonth(records, rulesIn, exits, closures){
+function attComputeMonth(records, rulesIn, exits){
   var rules = attMergeRules(rulesIn);
   var start = attToMin(rules.work_start), end = attToMin(rules.work_end);
-  var t2Count = {}, allowUsed = {}, exIdx = attExitIndex(exits), clIdx = attClosureIndex(closures);
+  var t2Count = {}, allowUsed = {}, exIdx = attExitIndex(exits);
   var sorted = records.slice().sort(function(a, b){
     return a.date < b.date ? -1 : a.date > b.date ? 1 : (attToMin(a.inTime) || 0) - (attToMin(b.inTime) || 0);
   });
@@ -264,18 +221,8 @@ function attComputeMonth(records, rulesIn, exits, closures){
     var inMin = attToMin(r.inTime), outMin = attToMin(r.outTime);
     if (inMin === null) return;
     // الخروج الموافق عليه يُنقص الساعات المطلوبة لذلك اليوم، والموافق والمرفوض كلاهما ليس وقت عمل
-    // الإغلاق المبكر: يشمل المغلِق ومن بقي حتى وقت الإغلاق (انصرف عنده أو بعده أو لم يسجّل انصرافه بعد)
-    var cl = clIdx[r.date] || null, clT = cl ? attToMin(cl.time) : null;
-    var covered = !!cl && clT !== null && cl.status !== ATT_CLOSE.REJECTED && (r.emp === cl.emp || outMin === null || outMin >= clT);
-    r.closure = cl ? { id: cl.id, emp: cl.emp, time: cl.time, status: cl.status, reason: cl.reason || "", note: cl.note || "", proxy: cl.proxy || "", via: cl.via || "", covered: covered } : null;
     r.reqMin = Math.max(0, r.reqMin - r.exitOk);
-    var reqBefore = r.reqMin;
-    if (covered && cl.status === ATT_CLOSE.OK) r.reqMin = Math.max(0, Math.min(r.reqMin, clT - inMin - r.exitOk));
     if (outMin !== null) { r.workedMin = Math.max(0, outMin - inMin - r.exitOk - r.exitBad); r.shortMin = Math.max(0, r.reqMin - r.workedMin); }
-    if (covered && cl.status === ATT_CLOSE.OK && outMin !== null) {
-      r.closeExcusedMin = Math.max(0, reqBefore - r.workedMin) - r.shortMin;
-      if (r.closeExcusedMin > 0) r.flags.push("نقص " + r.closeExcusedMin + " د بعذر: إغلاق بأمر الإدارة " + attFmt12(cl.time));
-    }
     if (r.exitOpen) r.flags.push("خروج مؤقت مفتوح — لم يسجّل رجوعه");
     if (r.closer && outMin !== null && outMin < end) r.flags.push("أغلق المحل قبل الموعد بـ " + (end - outMin) + " دقيقة");
     if (r.opener) {
@@ -289,12 +236,6 @@ function attComputeMonth(records, rulesIn, exits, closures){
     }
     var lost = r.lostMin, kind = r.lostKind;
     if (r.excuse) { r.cat = "عذر طارئ"; return; }
-    // إغلاق بانتظار الإدارة: لا خصم على نقص الساعات حتى القرار (من فتح المحل يُحسب تأخيره كالمعتاد)
-    if (covered && cl.status === ATT_CLOSE.PENDING && !r.opener && r.shortMin > 0) {
-      r.cat = "إغلاق بانتظار الإدارة"; r.closeHeld = true;
-      r.flags.push("نقص " + r.shortMin + " د معلّق حتى قرار الإدارة على الإغلاق المبكر");
-      return;
-    }
     if (r.allowance && lost > 0) {
       var used = allowUsed[emp] || 0;
       if (lost <= rules.allowance_max && !r.opener && used < rules.allowance_per_month) {
@@ -347,8 +288,6 @@ function attComputeMonth(records, rulesIn, exits, closures){
     if (r.inStatus === ATT_STATUS.PENDING || r.outStatus === ATT_STATUS.PENDING || r.pending) s.pending++;
     s.deduct += r.deduct || 0;
     s.points += Number(r.points) || 0;
-    if (r.closeHeld) s.closeHeld = (s.closeHeld || 0) + 1;
-    if (r.closeExcusedMin > 0) s.closeExcusedMin = (s.closeExcusedMin || 0) + r.closeExcusedMin;
     if (r.inStatus === ATT_STATUS.ABSENT || r.inStatus === ATT_STATUS.REJECTED) { s.absent++; return; }
     if (r.inStatus === ATT_STATUS.ABSENT_EXCUSED) { s.absentExcused++; return; }
     if (r.inStatus === ATT_STATUS.LEAVE) { s.leave++; s.leaveDates.push(r.date); return; }
@@ -385,9 +324,7 @@ function attComputeMonth(records, rulesIn, exits, closures){
     else if (violations || repeatedLate) s.rating = "عليه ملاحظات";
     else s.rating = "منتظم";
   });
-  // الشهر لا يُعتبر مكتملًا في الحساب ما دام فيه طلب إغلاق مبكر بانتظار الإدارة
-  var pendingClosures = (closures || []).filter(function(c){ return c.status === ATT_CLOSE.PENDING; }).length;
-  return { records: sorted, summary: summary, dayFlags: dayFlags, pendingClosures: pendingClosures, monthComplete: pendingClosures === 0 };
+  return { records: sorted, summary: summary, dayFlags: dayFlags };
 }
 
 // يحدد حالة التسجيل الجديدة حسب المسافة فقط.
@@ -404,6 +341,5 @@ function attDecideStatus(opts, rules){
 if (typeof module !== "undefined") module.exports = {
   ATT_DEFAULT_RULES: ATT_DEFAULT_RULES, ATT_STATUS: ATT_STATUS, attComputeMonth: attComputeMonth,
   ATT_EXIT: ATT_EXIT, attExitIndex: attExitIndex, attExitCheck: attExitCheck,
-  ATT_CLOSE: ATT_CLOSE, attClosureIndex: attClosureIndex, attClosureCheck: attClosureCheck, attClosureOverdue: attClosureOverdue, attNextWorkday: attNextWorkday,
   attDecideStatus: attDecideStatus, attDistance: attDistance, attIsLeaveRequest: attIsLeaveRequest, attIsTripRequest: attIsTripRequest, attTripGroup: attTripGroup, attRequestKind: attRequestKind, attParseDate: attParseDate, attIsWorkday: attIsWorkday, attHoursFor: attHoursFor, attTimeDiff: attTimeDiff, attMergeRules: attMergeRules, attToMin: attToMin
 };
