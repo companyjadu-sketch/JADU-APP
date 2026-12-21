@@ -26,6 +26,9 @@ const $ = (s, r) => (r || document).querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const pad = n => (n < 10 ? "0" : "") + n;
 const nowHM = () => { const d = new Date(); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+// وقت بعد الآن بأكثر من دقيقة في نفس اليوم = مستقبلي (تسامح دقيقة لفرق الساعات)
+const isFutureTime = t => { const a = attToMin(t), b = attToMin(nowHM()); return a !== null && b !== null && a > b + 1; };
+const FUTURE_MSG = "لا يمكن تسجيل وقت لم يأتِ بعد";
 const todayStr = () => { const d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
 const firstName = n => String(n || "").split(" ")[0];
 const shortDate = s => { const p = s.split("-"); return attDayName(s) + " " + Number(p[2]) + "/" + Number(p[1]); };
@@ -252,9 +255,9 @@ function busyShow(title){
   $("#attBusyBtns").innerHTML = ""; $("#attBusyIc").textContent = "";
   try { busyEl.focus(); } catch (e) {}
 }
-function busyOk(title, dupNote){
+function busyOk(title, dup, dupNote){
   busyEl.className = "att-busy open ok"; $("#attBusyIc").textContent = "✓";
-  $("#attBusyT").textContent = title || "تم"; $("#attBusyS").textContent = dupNote ? "كان هذا موجودًا مسبقًا، فلم يتكرر." : "";
+  $("#attBusyT").textContent = title || "تم"; $("#attBusyS").textContent = dup ? (dupNote || "كان هذا موجودًا مسبقًا، فلم يتكرر.") : "";
 }
 function busyHide(){ busyEl.className = "att-busy"; }
 function busyError(msg, canRetry){
@@ -279,7 +282,7 @@ async function guardedWrite(label, run, o){
     for (;;) {
       try {
         const r = await run(rid);
-        busyOk(o.okText || "تم", r && r.duplicate);
+        busyOk(r && r.duplicate && o.dupTitle ? o.dupTitle : (o.okText || "تم"), r && r.duplicate, o.dupNote);
         await sleep(r && r.duplicate ? 1500 : 900);
         return r;
       } catch (e) {
@@ -582,6 +585,7 @@ function openPunch(kind){
       const e = attClosureCheck(MY && MY.today, normTime($("#attTime").value), rules, $("#attMcNote").value);
       if (e) { msg.textContent = e; msg.className = "msg err"; return; }
     }
+    { const tt = normTime($("#attTime").value); if (tt && isFutureTime(tt)) { msg.textContent = FUTURE_MSG + " — الوقت الحالي " + attFmt12(nowHM()); msg.className = "msg err"; return; } }
     const act = isIn ? "emp_checkin" : "emp_checkout";
     if (qGet().some(x => x.action === act && x.date === todayStr())) { closeSheet(); alertMsg("تسجيلك محفوظ ويُرسل الآن، لا داعي للضغط مرة أخرى.", "تم"); return; }
     $("#attPunchOk").dataset.done = "1"; $("#attPunchOk").disabled = true;
@@ -921,6 +925,7 @@ function openAddDay(kind, preset){
       payload.part = part;
       payload.inTime = part === "out" ? "" : normTime($("#attAdIn").value); payload.outTime = part === "in" ? "" : normTime($("#attAdOut").value);
       payload.opener = part !== "out" && $("#attAdOpener").checked; payload.closer = part !== "in" && $("#attAdCloser").checked;
+      if (date === today && ((payload.inTime && isFutureTime(payload.inTime)) || (payload.outTime && isFutureTime(payload.outTime)))) return err(FUTURE_MSG);
       if (part === "out") {
         if (date >= today) return err("انصراف اليوم يُسجَّل من زر «تسجيل الانصراف»");
         if (!ex || !ex.inTime) return err("لا يوجد حضور مسجّل لهذا اليوم — اختر «الحضور والانصراف»");
@@ -954,7 +959,16 @@ function workdaysBetween(from, to, rules){
 const dm = ds => Number(ds.slice(8)) + "/" + Number(ds.slice(5, 7));
 // نص الطلب للعرض: بدون رقم الطلب والتواريخ الكاملة
 function prettyReq(t){
-  return String(t || "").replace(/#\w+ /, "").replace(/\((\d{4}-\d{2}-\d{2}) → (\d{4}-\d{2}-\d{2})\)/g, (m, a, b) => "من " + dm(a) + " إلى " + dm(b));
+  return String(t || "").replace(/#\w+ /, "").replace(/(تعديل (?:الحضور|الانصراف) إلى )(\d{1,2}:\d{2})/g, (m, a, b) => a + attFmt12(b)).replace(/\((\d{4}-\d{2}-\d{2}) → (\d{4}-\d{2}-\d{2})\)/g, (m, a, b) => "من " + dm(a) + " إلى " + dm(b));
+}
+// «11:52 م ← 11:52 ص» لكل تعديل وقت معلّق (الوقت الحالي في السجل ← الوقت المطلوب)
+function editArrows(r){
+  const out = [];
+  String(r.pending || "").split(" | ").forEach(p => {
+    const m = p.match(/تعديل (الحضور|الانصراف) إلى (\d{1,2}:\d{2})/);
+    if (m) out.push(m[1] + " " + attFmt12(m[1] === "الحضور" ? r.inTime : r.outTime) + " ← " + attFmt12(m[2]));
+  });
+  return out.join(" · ");
 }
 function rangeText(dates){ return dates.length === 1 ? "يوم " + attDayName(dates[0]) + " " + dm(dates[0]) : "من " + dm(dates[0]) + " إلى " + dm(dates[dates.length - 1]); }
 // تجميع أيام متتالية بنفس الملاحظة (للإغلاق وسفر العمل)
@@ -1036,11 +1050,13 @@ function openEditRequest(r){
     try {
       const et = normTime($("#attEdTime").value);
       if (!et) { msg.textContent = "اختر الوقت الصحيح"; msg.className = "msg err"; return; }
+      if (r.date === todayStr() && isFutureTime(et)) { msg.textContent = FUTURE_MSG; msg.className = "msg err"; return; }
       $("#attEdOk").disabled = true; msg.innerHTML = '<span class="spinner"></span> جارِ الإرسال…'; msg.className = "msg";
       const edPayload = { id: r.id, date: r.date, field: $("#attEdField").value, time: et, reason: $("#attEdWhy").value };
-      await guardedWrite("جارٍ إرسال طلب التعديل…", rid => call("emp_edit", edPayload, { rid }), { okText: "تم الإرسال" });
+      const edRes = await guardedWrite("جارٍ إرسال طلب التعديل…", rid => call("emp_edit", edPayload, { rid }), { okText: "تم الإرسال", dupTitle: "لديك طلب مماثل قيد المراجعة", dupNote: "لا حاجة لإرسال طلب جديد." });
       closeSheet(); await refreshMe(); renderEmployee();
-      alertMsg("تم إرسال طلب التعديل للإدارة. تواصل معهم للموافقة عليه.", "تم الإرسال");
+      if (edRes && edRes.duplicate) alertMsg("تعديل " + (edPayload.field === "out" ? "الانصراف" : "الحضور") + " إلى " + attFmt12(et) + " بانتظار موافقة الإدارة. لا حاجة لإرسال طلب جديد.", "لديك طلب مماثل قيد المراجعة");
+      else alertMsg("تم إرسال طلب التعديل للإدارة (" + (edPayload.field === "out" ? "الانصراف" : "الحضور") + " إلى " + attFmt12(et) + "). تواصل معهم للموافقة عليه.", "تم الإرسال");
     } catch (e) { msg.textContent = e.message; msg.className = "msg err"; if ($("#attEdOk")) $("#attEdOk").disabled = false; }
   };
 }
@@ -1258,7 +1274,7 @@ function renderAdmin(syncing){
       btns = `<button class="att-btn ok" data-dec="approve" data-id="${r.id}">موافقة</button><button class="att-btn bad" data-dec="reject" data-id="${r.id}">رفض (يبقى بلا انصراف)</button>`; }
     else { title = `${r.emp} — ${r.inStatus === ATT_STATUS.PENDING ? "حضور " + attFmt12(r.inTime) : r.outStatus === ATT_STATUS.PENDING && !/تعديل/.test(r.pending) ? "انصراف " + attFmt12(r.outTime) : "طلب تعديل"}`;
       sub = shortDate(r.date) + (r.opener ? " · فتح المحل" : "") + " · " + timePair("حضور", r.inTime, r.inReal)
-        + (r.outTime ? " · " + timePair("انصراف", r.outTime, r.outReal) : "") + " · " + (r.pending || "") + (r.note ? " · " + r.note : "");
+        + (r.outTime ? " · " + timePair("انصراف", r.outTime, r.outReal) : "") + (editArrows(r) ? " · " + editArrows(r) : "") + " · " + prettyReq(r.pending || "") + (r.note ? " · " + r.note : "");
       btns = `<button class="att-btn ok" data-dec="approve" data-id="${r.id}">موافقة</button><button class="att-btn bad" data-dec="reject" data-id="${r.id}">رفض</button><button class="att-btn" data-dec="excuse" data-id="${r.id}">عذر طارئ</button>`; }
     return `<div class="att-row" style="display:block"><div class="l"><b>${esc(title)}</b><small>${esc(sub)}</small></div><div class="att-btns">${btns}</div></div>`;
   }).join("");
@@ -1577,7 +1593,7 @@ function renderPerson(){
       <small>${esc(bits.join(" · "))}</small>
       ${exitLines(r.exits)}${closureLine(r, rules)}
       ${r.flags && r.flags.length ? `<small style="color:#FFC94D">${esc(r.flags.join("، "))}</small>` : ""}
-      ${r.pending ? `<small style="color:#9DB8FF">${esc(r.pending)}</small>` : ""}
+      ${r.pending ? `<small style="color:#9DB8FF">${esc(prettyReq(r.pending))}</small>` : ""}
       ${r.stay ? `<small style="color:#A6E8BC">${esc(r.stay)}</small>` : ""}
       ${r.note ? `<small>ملاحظة: ${esc(r.note)}</small>` : ""}</div>
       <div class="r">${catPill(r)}</div></div>`;
@@ -1650,7 +1666,7 @@ function openRecordAdmin(id, empName, dateStr){
       ${esc(dayBits(r).join(" · ") || "—")} · الخصم: ${fmtDays(r.deduct)} يوم`}
       ${(r.exits || []).map(x => `<br>🚪 ${esc(exitSpan(x))} ${exitPill(x)}${x.note ? " · " + esc(x.note) : ""}`).join("")}
       ${r.flags && r.flags.length ? `<br><span style="color:#FFC94D">${esc(r.flags.join("، "))}</span>` : ""}
-      ${r.pending ? `<br><span style="color:#9DB8FF">${esc(r.pending)}</span>` : ""}
+      ${r.pending ? `<br><span style="color:#9DB8FF">${esc(prettyReq(r.pending))}</span>` : ""}
       ${r.note ? `<br>ملاحظة: ${esc(r.note)}` : ""}</div>
     ${!isAbs ? `<label class="att-check"><input type="checkbox" id="attRecOpener" ${r.opener ? "checked" : ""}><span>فتح المحل هذا اليوم <small>يُحسب تأخيره من بداية الدوام</small></span></label>
     <label class="att-check"><input type="checkbox" id="attRecCloser" ${r.closer ? "checked" : ""}><span>أغلق المحل هذا اليوم</span></label>
@@ -2051,6 +2067,7 @@ const Mock = (function(){
       if (!rec) throw new Error("السجل غير موجود");
       const lbl = req.field === "out" ? "الانصراف" : "الحضور";
       const tag = "تعديل " + lbl + " إلى " + req.time + " — السبب: " + req.reason;
+      if (String(rec.pending || "").indexOf("تعديل " + lbl + " إلى " + req.time) !== -1) return { status: S.PENDING, duplicate: true };
       rec.pending = rec.pending ? rec.pending + " | " + tag : tag;
       rec[(req.field === "out" ? "out" : "in") + "Status"] = S.PENDING;
       return { status: S.PENDING };

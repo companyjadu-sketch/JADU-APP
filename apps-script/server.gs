@@ -171,6 +171,7 @@ var API = {
     var rows = readMonth_(now.date.slice(0, 7));
     var existing = rows.filter(function(r){ return r.emp === emp.name && r.date === now.date; })[0];
     var requested = validTime_(req.time) || now.time;
+    if (isFutureTime_(now.date, requested, now)) throw new Error(FUTURE_MSG_ + " (الوقت الآن " + attFmt12(now.time) + ")");
     if (existing && existing.inTime) {
       // نفس الموظف + نفس اليوم + نفس الوقت = نفس الطلب أُعيد إرساله: نتجاهله ونرجع نجاحًا بدل خطأ مضلّل
       if (requested === existing.inTime) return { status: existing.inStatus, reasons: [], distance: existing.inDist === "" ? null : existing.inDist, time: existing.inTime, duplicate: true };
@@ -196,6 +197,7 @@ var API = {
     var rec = rows.filter(function(r){ return r.emp === emp.name && r.date === now.date; })[0];
     if (!rec || !rec.inTime) throw new Error("لم يُسجَّل حضورك اليوم بعد");
     var requested = validTime_(req.time) || now.time;
+    if (isFutureTime_(now.date, requested, now)) throw new Error(FUTURE_MSG_ + " (الوقت الآن " + attFmt12(now.time) + ")");
     if (rec.outTime) {
       if (requested === rec.outTime) return { status: rec.outStatus, reasons: [], distance: rec.outDist === "" ? null : rec.outDist, time: rec.outTime, openExit: null, duplicate: true };
       throw new Error("تم تسجيل انصرافك اليوم من قبل");
@@ -262,6 +264,7 @@ var API = {
     if (!rec || !rec.inTime) throw new Error("سجّل حضورك أولًا — الخروج المؤقت يكون بين الحضور والانصراف");
     if (rec.outTime) throw new Error("تم تسجيل انصرافك اليوم — لإذن خروج سابق استخدم «إذن خروج (إدخال يدوي)»");
     var t = validTime_(req.time) || now.time;
+    if (isFutureTime_(now.date, t, now)) throw new Error(FUTURE_MSG_ + " (الوقت الآن " + attFmt12(now.time) + ")");
     var dayExits = readExits_().filter(function(x){ return x.emp === emp.name && x.date === now.date; });
     var same = dayExits.filter(function(y){ return y.status === ATT_EXIT.OPEN && y.out === t; })[0];
     if (same) return { exit: exitPublic_(same), duplicate: true }; // نفس الخروج المفتوح أُرسل ثانيةً
@@ -286,6 +289,7 @@ var API = {
     }
     var t = validTime_(req.time) || (x.date === now.date ? now.time : "");
     if (!t) throw new Error("اختر وقت الرجوع");
+    if (isFutureTime_(x.date, t, now)) throw new Error(FUTURE_MSG_ + " (الوقت الآن " + attFmt12(now.time) + ")");
     var rec = readMonth_(attMonthKey(x.date)).filter(function(r){ return r.emp === emp.name && r.date === x.date; })[0];
     var err = attExitCheck(rec, all.filter(function(e){ return e.emp === emp.name && e.date === x.date; }), { id: x.id, out: x.out, back: t });
     if (err) throw new Error(err);
@@ -338,6 +342,7 @@ var API = {
     if (!attIsWorkday(date, rules)) throw new Error("هذا اليوم عطلة أسبوعية");
     var reason = String(req.reason || "").trim().slice(0, 200);
     if (!reason) throw new Error("اكتب السبب");
+    if (kind === "work" && (isFutureTime_(date, validTime_(req.inTime), now) || isFutureTime_(date, validTime_(req.outTime), now))) throw new Error(FUTURE_MSG_ + " (الوقت الآن " + attFmt12(now.time) + ")");
     var mk = attMonthKey(date);
     var rec = readMonth_(mk).filter(function(r){ return r.emp === emp.name && r.date === date; })[0];
     // انصراف فقط: الحضور مسجّل والموظف نسي الانصراف — يُضاف وقت الانصراف بانتظار موافقة الإدارة
@@ -418,9 +423,10 @@ var API = {
     if (!rec) throw new Error("السجل غير موجود");
     var field = req.field === "out" ? "out" : "in";
     var label = field === "in" ? "الحضور" : "الانصراف";
+    if (isFutureTime_(rec.date, t, nowParts_())) throw new Error(FUTURE_MSG_);
     var tag = "تعديل " + label + " إلى " + t + " — السبب: " + reason;
-    // نفس الطلب مرسل من قبل (ضغطتين) — لا نكرره
-    if (String(rec.pending || "").indexOf("تعديل " + label + " إلى " + t) !== -1) return { status: ATT_STATUS.PENDING };
+    // طلب مماثل معلّق (نفس الحقل ونفس الوقت): لا نكرره، ونُعلم الموظف صراحةً ليعرف أن لا حاجة لطلب جديد
+    if (String(rec.pending || "").indexOf("تعديل " + label + " إلى " + t) !== -1) return { status: ATT_STATUS.PENDING, duplicate: true, field: field, time: t };
     rec.pending = rec.pending ? rec.pending + " | " + tag : tag;
     rec[field + "Status"] = ATT_STATUS.PENDING;
     writeRecord_(rec);
@@ -1244,6 +1250,11 @@ function nowParts_(){
 }
 function fmtTime_(d){ return Utilities.formatDate(d, TZ, "HH:mm"); }
 function fmtDateTime_(d){ return d instanceof Date ? Utilities.formatDate(d, TZ, "yyyy-MM-dd HH:mm") : String(d); }
+// وقت بعد الآن بأكثر من دقيقة في نفس اليوم = مستقبلي (بتوقيت بنغازي)
+function isFutureTime_(date, time, now){
+  return !!time && date === now.date && attToMin(time) > attToMin(now.time) + 1;
+}
+var FUTURE_MSG_ = "لا يمكن تسجيل وقت لم يأتِ بعد";
 function validTime_(t){
   var s = String(t || "").trim().replace(/[٠-٩]/g, function(d){ return "٠١٢٣٤٥٦٧٨٩".indexOf(d); })
             .replace(/[۰-۹]/g, function(d){ return "۰۱۲۳۴۵۶۷۸۹".indexOf(d); });
