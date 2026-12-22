@@ -20,7 +20,7 @@ const API_URL = "https://script.google.com/macros/s/AKfycbwu4D9_kR2wWv7EVFQ7UA06
 const DEMO = /[?&]img-demo/.test(location.search);
 const DEMO_ROLE = ((location.search.match(/img-demo=(admin|staff|none)/) || [])[1]) || 'admin';
 const FLAKY = /[?&]flaky/.test(location.search);           // محاكاة انقطاع الإنترنت أثناء المعاينة
-const MAX_FILES = 100, MAX_SIDE = 1200;
+const MAX_FILES = 150, MAX_SIDE = 1200;
 const LS_DEV = 'jadu_att_device';                          // معرّف الهاتف الذي ينشئه نظام الحضور
 const LS_ROLE = 'jadu_photo_role_v1';
 
