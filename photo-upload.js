@@ -264,9 +264,8 @@ top.className = 'pu-top'; top.hidden = true;
 top.innerHTML = `<div class="pu-top-in">
   <button type="button" class="pu-bell" id="puBell" hidden aria-label="صور بانتظار الموافقة">${ICON.bell}<span class="pu-badge" id="puBadge" hidden>0</span></button>
   <button type="button" class="pu-open" id="puOpen">${ICON.plus}<span id="puOpenTx">إضافة صور</span></button></div>`;
-document.body.appendChild(top);
-
 const appEl = $('.app');
+appEl.prepend(top);
 const upView = document.createElement('div');
 upView.className = 'view'; upView.id = 'view-photo-upload';
 upView.innerHTML = `

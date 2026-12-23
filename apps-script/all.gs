@@ -931,9 +931,9 @@ var API = {
     if (devExpired_(d)) throw new Error("انتهت صلاحية الطلب (24 ساعة) — يعيد الموظف إرساله");
     var cur = devs.filter(function(x){ return x.deviceId === d.deviceId && x.status === DEV_OK; })[0];
     if (req.decision === "approve") {
-      // طلبان لنفس الاسم: بعد اعتماد أحدهما لا يُعتمد الثاني
-      if (!cur && devs.some(function(x){ return String(x.empId) === String(d.empId) && x.status === DEV_OK; }))
-        throw new Error("هذا الاسم مربوط بهاتف آخر — ألغِ ربطه أولًا");
+      // الاسم الواحد لا يصير له هاتفان (سواء تسجيل أول أو تغيير اسم)
+      if (devs.some(function(x){ return String(x.empId) === String(d.empId) && x.status === DEV_OK && x.deviceId !== d.deviceId; }))
+        throw new Error("هذا الاسم مربوط بهاتف آخر — ألغِ ربطه من «الموظفون» ثم يعيد الموظف طلبه");
       devs.filter(function(x){ return x.deviceId === d.deviceId && x.status === DEV_OK; }).forEach(function(x){ setDeviceStatus_(x.row, DEV_OLD, who); });
       setDeviceStatus_(d.row, DEV_OK, who);
       log_(who, "موافقة على تغيير اسم الهاتف", cur ? cur.name : "هاتف جديد", d.name, d.reason);
