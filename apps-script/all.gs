@@ -428,7 +428,17 @@ var SH_EMP = "الموظفون", SH_RULES = "القواعد", SH_LOG = "سجل �
 var ROLE_ADMIN = "أدمن", ROLE_MGMT = "إدارة", ROLE_STAFF = "موظف";
 var ROLE_EDITORS = ["islam.aljhani@gmail.com"]; // وحده من يعدّل الأدوار (والتحقق هنا في الخادم وليس في الواجهة)
 function normRole_(v){ v = String(v || "").trim(); return (v === ROLE_ADMIN || v === ROLE_MGMT) ? v : ROLE_STAFF; }
-var DEV_OK = "معتمد", DEV_PENDING = "بانتظار الموافقة", DEV_REJECTED = "مرفوض", DEV_OLD = "ملغى";
+var DEV_OK = "معتمد", DEV_PENDING = "بانتظار الموافقة", DEV_REJECTED = "مرفوض", DEV_OLD = "ملغى", DEV_EXPIRED = "منتهي";
+var DEV_TTL_MS = 24 * 60 * 60 * 1000; // صلاحية طلب تسجيل الهاتف
+var DEV_MAX_PENDING = 6;               // أقصى عدد طلبات معلّقة معًا
+
+// رمز من 4 أرقام يظهر على هاتف الموظف وعند الإدارة، للتأكد أن الطلب من هاتفه هو
+function devCode_(deviceId){
+  var h = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(deviceId));
+  return ("000" + (((h[0] & 255) * 256 + (h[1] & 255)) % 10000)).slice(-4);
+}
+function devExpired_(d){ return d.status === DEV_PENDING && !(Date.now() - d.ts < DEV_TTL_MS); }
+function devPending_(d){ return d.status === DEV_PENDING && !devExpired_(d); }
 
 // أعمدة ورقة الشهر — الترتيب ثابت
 var COLS = ["id","التاريخ","اليوم","الموظف","وقت الحضور (اختاره الموظف)","وقت تسجيل الحضور الفعلي","مسافة الحضور (م)","حالة الحضور",
@@ -470,7 +480,7 @@ var SUMMARY_COL = COLS.length + 2; // ملخص الشهر يُكتب يسار ا
 // أي إجراء جديد يبدأ بـ emp_ أو admin_ أو img_ يُعدّ كتابة تلقائيًا ما لم يُذكر في READ_ACTIONS (مثل الخروج المؤقت/الرجوع).
 // ---------------------------------------------------------------------
 var READ_ACTIONS = { device_check: 1, config: 1, emp_status: 1, admin_month: 1, admin_log: 1,
-                     img_whoami: 1, img_pending_count: 1, img_pending_list: 1, img_pending_get: 1 };
+                     img_whoami: 1, emp_request_status: 1, img_pending_count: 1, img_pending_list: 1, img_pending_get: 1 };
 var RID_TTL = 21600; // 6 ساعات (أقصى مدة يسمح بها CacheService)
 
 // ينفّذ fn وهو ماسك القفل المشترك. ms = أقصى مدة انتظار للقفل.
@@ -541,17 +551,31 @@ var API = {
     var mine = devs.filter(function(d){ return d.deviceId === deviceId && d.status === DEV_OK; })[0];
     if (mine && String(mine.empId) === String(emp.id)) return { status: "approved", status_data: API.emp_status({ deviceId: deviceId }) };
     var nameTaken = devs.some(function(d){ return String(d.empId) === String(emp.id) && d.status === DEV_OK; });
-    if (!mine && !nameTaken) {
-      addDevice_(deviceId, emp, DEV_OK, "تسجيل أول مرة");
-      return { status: "approved", status_data: API.emp_status({ deviceId: deviceId }) };
-    }
     // هاتف جديد واسم مسجّل على هاتف آخر: لا يُسمح — تُلغي الإدارة ربط الهاتف القديم أولًا
-    if (!mine) throw new Error("هذا الاسم مسجّل على هاتف آخر. لا يمكن تسجيل هاتف جديد — راجع الإدارة.");
-    // طلب معلّق: إلغاء أي طلب معلّق سابق لنفس الهاتف ثم إضافة الجديد
-    devs.filter(function(d){ return d.deviceId === deviceId && d.status === DEV_PENDING; })
-        .forEach(function(d){ setDeviceStatus_(d.row, DEV_OLD, ""); });
-    addDevice_(deviceId, emp, DEV_PENDING, mine ? "تغيير من " + mine.name : "الاسم مسجّل على هاتف آخر");
-    return { status: "pending", current: mine ? mine.name : "", requested: emp.name };
+    if (!mine && nameTaken) throw new Error("هذا الاسم مسجّل على هاتف آخر. لا يمكن تسجيل هاتف جديد — راجع الإدارة.");
+    // لا اعتماد تلقائي: كل ربط جديد (حتى أول مرة) ينتظر موافقة الإدارة
+    var res = { status: "pending", current: mine ? mine.name : "", requested: emp.name, code: devCode_(deviceId) };
+    var own = devs.filter(function(d){ return d.deviceId === deviceId && d.status === DEV_PENDING; });
+    if (own.some(function(d){ return devPending_(d) && String(d.empId) === String(emp.id); })) return res; // الطلب نفسه قائم
+    var others = devs.filter(function(d){ return d.deviceId !== deviceId && devPending_(d); }).length;
+    if (others >= DEV_MAX_PENDING) throw new Error("توجد طلبات كثيرة بانتظار الموافقة — راجع الإدارة.");
+    // طلب واحد لكل هاتف: إنهاء السابق، وتعليم المنتهية صلاحيتها
+    own.forEach(function(d){ setDeviceStatus_(d.row, DEV_OLD, ""); });
+    devs.filter(function(d){ return d.deviceId !== deviceId && devExpired_(d); })
+        .forEach(function(d){ setDeviceStatus_(d.row, DEV_EXPIRED, ""); });
+    addDevice_(deviceId, emp, DEV_PENDING, mine ? "تغيير من " + mine.name : "تسجيل أول مرة");
+    return res;
+  },
+
+  // حالة طلب ربط هذا الهاتف (قراءة فقط): لا يرجع أي بيانات حضور
+  emp_request_status: function(req){
+    var id = String(req.deviceId || "");
+    var last = id.length < 8 ? null : getDevices_().filter(function(d){ return d.deviceId === id; }).pop();
+    if (!last) return { state: "none" };
+    if (devPending_(last)) return { state: "pending", requested: last.name, code: devCode_(id) };
+    if (devExpired_(last) || last.status === DEV_EXPIRED) return { state: "expired" };
+    if (last.status === DEV_REJECTED) return { state: "rejected" };
+    return { state: last.status === DEV_OK ? "approved" : "none" };
   },
 
   emp_status: function(req){
@@ -880,9 +904,9 @@ var API = {
                         device: devs.some(function(d){ return String(d.empId) === String(x.id) && d.status === DEV_OK; }) }; }),
              dayFlags: res.dayFlags,
              months: listMonths_(), now: nowParts_(),
-             deviceRequests: devs.filter(function(d){ return d.status === DEV_PENDING; }).map(function(d){
+             deviceRequests: devs.filter(devPending_).map(function(d){
                var cur = devs.filter(function(x){ return x.deviceId === d.deviceId && x.status === DEV_OK; })[0];
-               return { deviceId: d.deviceId, empId: d.empId, name: d.name, current: cur ? cur.name : "", reason: d.reason, at: d.at };
+               return { deviceId: d.deviceId, empId: d.empId, name: d.name, current: cur ? cur.name : "", reason: d.reason, at: d.at, code: devCode_(d.deviceId) };
              }),
              log: readLog_(60) };
   },
@@ -904,8 +928,12 @@ var API = {
     var devs = getDevices_();
     var d = devs.filter(function(x){ return x.deviceId === req.deviceId && String(x.empId) === String(req.empId) && x.status === DEV_PENDING; })[0];
     if (!d) throw new Error("الطلب غير موجود أو تمت معالجته");
+    if (devExpired_(d)) throw new Error("انتهت صلاحية الطلب (24 ساعة) — يعيد الموظف إرساله");
     var cur = devs.filter(function(x){ return x.deviceId === d.deviceId && x.status === DEV_OK; })[0];
     if (req.decision === "approve") {
+      // طلبان لنفس الاسم: بعد اعتماد أحدهما لا يُعتمد الثاني
+      if (!cur && devs.some(function(x){ return String(x.empId) === String(d.empId) && x.status === DEV_OK; }))
+        throw new Error("هذا الاسم مربوط بهاتف آخر — ألغِ ربطه أولًا");
       devs.filter(function(x){ return x.deviceId === d.deviceId && x.status === DEV_OK; }).forEach(function(x){ setDeviceStatus_(x.row, DEV_OLD, who); });
       setDeviceStatus_(d.row, DEV_OK, who);
       log_(who, "موافقة على تغيير اسم الهاتف", cur ? cur.name : "هاتف جديد", d.name, d.reason);
@@ -1280,7 +1308,7 @@ function getDevices_(){
     var sh = sheet_(SH_DEV), last = sh.getLastRow();
     if (last < 2) return [];
     return sh.getRange(2, 1, last - 1, 7).getValues().map(function(r, i){
-      return { row: i + 2, deviceId: String(r[0]), empId: r[1], name: r[2], status: r[3], reason: r[4], at: fmtDateTime_(r[5]), by: r[6] };
+      return { row: i + 2, deviceId: String(r[0]), empId: r[1], name: r[2], status: r[3], reason: r[4], at: fmtDateTime_(r[5]), ts: r[5] instanceof Date ? r[5].getTime() : 0, by: r[6] };
     }).filter(function(d){ return d.deviceId; });
   });
 }
