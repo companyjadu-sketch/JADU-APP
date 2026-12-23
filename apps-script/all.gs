@@ -1761,6 +1761,8 @@ var PH_COLS = ["id","رقم الصنف","اسم الصنف","من","الطريق
 var PH_STAGED = "جاهزة للنشر";
 var PH_PENDING = "بانتظار الموافقة", PH_APPROVED = "مقبولة", PH_REJECTED = "مرفوضة", PH_PUBLISHED = "نُشرت مباشرة";
 var PH_MAX_BYTES = 1200000;
+// حدود GitHub: الصور تُرفع واحدة واحدة بمهلة بينها، وعدد قليل في كل طلب لأن الطلب يحجز قفل الخادم (ومعه الحضور)
+var PH_STEP = 6, PH_PAUSE_MS = 1000, PH_TRIES = 3;
 var PH_DEFAULT_REPO = "companyjadu-sketch/JADU-APP", PH_DEFAULT_BRANCH = "main";
 var PH_FOLDER_NAME = "جادو — صور بانتظار الموافقة";
 // طلب «ربط صورة موجودة»: لا ملف في Drive؛ عمود «ملف Drive» يحمل link:رقم-الصنف-المصدر
@@ -1885,17 +1887,34 @@ function ghOpt_(cfg, method, path, body){
   return opt;
 }
 function ghParse_(res){
-  var json = null;
+  var json = null, head = {}, all = res.getAllHeaders ? res.getAllHeaders() : {};
+  for (var k in all) head[k.toLowerCase()] = all[k];
   try { json = JSON.parse(res.getContentText()); } catch (e) {}
-  return { code: res.getResponseCode(), json: json };
+  return { code: res.getResponseCode(), json: json, head: head };
 }
 function gh_(cfg, method, path, body){
   var o = ghOpt_(cfg, method, path, body), url = o.url; delete o.url;
   return ghParse_(UrlFetchApp.fetch(url, o));
 }
+// ثواني الانتظار إن كان الرد بسبب حد الطلبات، و 0 إن لم يكن
+function ghWait_(r){
+  if (r.code !== 403 && r.code !== 429) return 0;
+  var h = r.head || {}, msg = String(r.json && r.json.message || "");
+  var after = Number(h["retry-after"]) || 0;
+  if (after) return after;
+  if (String(h["x-ratelimit-remaining"]) === "0") return Math.max(60, Math.ceil(Number(h["x-ratelimit-reset"]) - Date.now() / 1000) || 0);
+  return (r.code === 429 || /rate limit|abuse/i.test(msg)) ? 60 : 0;
+}
 function ghFail_(r){
-  if (r.code === 401 || r.code === 403) return fatal_("مفتاح GitHub غير صالح أو لا يملك صلاحية الكتابة على المستودع");
-  return new Error("تعذّر الحفظ في GitHub (" + r.code + ")" + (r.json && r.json.message ? ": " + r.json.message : ""));
+  var why = r.json && r.json.message ? ": " + r.json.message : "";
+  var wait = ghWait_(r);
+  if (wait) {
+    var e = new Error("GitHub أوقف الطلبات مؤقتًا لكثرتها (" + r.code + ") — أعد المحاولة بعد " + wait + " ثانية" + why);
+    e.wait = wait; return e;
+  }
+  if (r.code === 401) return fatal_("مفتاح GitHub غير صالح أو منتهي (401)" + why);
+  if (r.code === 403) return fatal_("GitHub رفض الطلب (403)" + why);
+  return new Error("تعذّر الحفظ في GitHub (" + r.code + ")" + why);
 }
 
 // يضيف/يعدّل سطر الصنف داخل قائمة ITEM_IMAGES فقط (دون لمس MODEL_IMAGES ولا TYPE_CODE_IMAGES)
@@ -1934,7 +1953,7 @@ function itemImageRaw_(src, itemNo){
 
 // ينشر مجموعة صور في commit واحد (Git Data API): كل الملفات الجديدة + تعديل item-images.js معًا،
 // فيُعاد بناء GitHub Pages مرة واحدة فقط.
-// entries = [{ itemNos: [..], bytes }] — الصورة الواحدة تُحفظ مرة واحدة ويشير إليها كل أصنافها (بلا نسخ للملف).
+// entries = [{ itemNos: [..], sha }]  (الملف مرفوع مسبقًا كـ blob) — الصورة الواحدة تُحفظ مرة واحدة ويشير إليها كل أصنافها (بلا نسخ للملف).
 // اسم الملف: images/أول-صنف.jpg؛ لكن إن كان هذا الملف مستخدمًا لصنف آخر خارج هذه الصورة
 // (صورة مشتركة سابقة) نستعمل اسمًا جديدًا حتى لا يتغيّر شكل الصنف الآخر.
 // يرجع { رقم الصنف: "images/....jpg?v=..." }
@@ -1947,18 +1966,10 @@ function publishImages_(entries, who, links){
   var keep = [];
   entries.forEach(function(e, i){
     var mine = e.itemNos.filter(function(n){ return owner[n] === i; });
-    if (mine.length) keep.push({ itemNos: mine, bytes: e.bytes });
+    if (mine.length) keep.push({ itemNos: mine, sha: e.sha });
   });
   if (!keep.length && !links.length) return {};
   var cfg = ghCfg_(), stamp = Utilities.formatDate(new Date(), TZ, "yyyyMMddHHmmss");
-  // 1) الصور كـ blobs (طلبات متوازية)
-  var blobSha = !keep.length ? [] : UrlFetchApp.fetchAll(keep.map(function(e){
-    return ghOpt_(cfg, "POST", "/git/blobs", { content: Utilities.base64Encode(e.bytes), encoding: "base64" });
-  })).map(function(r){
-    var j = ghParse_(r);
-    if (j.code !== 201) throw ghFail_(j);
-    return j.json.sha;
-  });
   var all = [];
   keep.forEach(function(e){ all = all.concat(e.itemNos); });
   var msg = (keep.length ? "إضافة " + keep.length + " صورة (" + all.length + " صنف)" : "ربط " + links.length + " صنف بصور موجودة") + " — " + who +
@@ -1980,7 +1991,7 @@ function publishImages_(entries, who, links){
       if (shared || used[file]) file = "images/" + e.itemNos[0] + "-" + stamp + (i ? "-" + i : "") + ".jpg";
       used[file] = true;
       e.itemNos.forEach(function(n){ paths[n] = file + "?v=" + stamp; js = setItemImageEntry_(js, n, paths[n]); });
-      tree.push({ path: file, mode: "100644", type: "blob", sha: blobSha[i] });
+      tree.push({ path: file, mode: "100644", type: "blob", sha: e.sha });
     });
     links.forEach(function(l){
       var v = paths[l.from] || itemImageRaw_(js, l.from);
@@ -2002,18 +2013,74 @@ function publishImages_(entries, who, links){
   throw new Error("تعذّر النشر في GitHub بسبب تعارض متكرر — حاول مرة أخرى");
 }
 
-// ينشر صفوفًا من السجل (ملفاتها في Drive) على دفعات من 100 صورة، ويرجع مسارات الأصناف
-function publishRows_(rows, who){
-  var paths = {}, imgs = rows.filter(function(r){ return !r.from; });
-  var links = rows.filter(function(r){ return r.from; }).map(function(r){ return { from: r.from, to: r.itemNos[0] }; });
-  if (!imgs.length) return links.length ? publishImages_([], who, links) : paths;
-  for (var i = 0; i < imgs.length; i += 100) {
-    var chunk = imgs.slice(i, i + 100);
-    var p = publishImages_(chunk.map(function(r){ return { itemNos: r.itemNos, bytes: DriveApp.getFileById(r.fileId).getBlob().getBytes() }; }), who, i ? [] : links);
-    for (var k in p) paths[k] = p[k];
-    chunk.forEach(function(r){ try { DriveApp.getFileById(r.fileId).setTrashed(true); } catch (e) {} });
+// يرفع ملف صف واحد كـ blob ويعيد المحاولة على الأعطال العابرة
+function uploadBlob_(cfg, row){
+  for (var attempt = 1; ; attempt++) {
+    try {
+      var bytes = DriveApp.getFileById(row.fileId).getBlob().getBytes();
+      var r = gh_(cfg, "POST", "/git/blobs", { content: Utilities.base64Encode(bytes), encoding: "base64" });
+      if (r.code !== 201) throw ghFail_(r);
+      return r.json.sha;
+    } catch (e) {
+      // حد الطلبات أو رفض المفتاح: لا فائدة من الإعادة الآن
+      if (e.wait || e.fatal || attempt >= PH_TRIES) throw e;
+      Utilities.sleep(2000 * attempt);
+    }
   }
-  return paths;
+}
+
+// ينشر صفوفًا من السجل (ملفاتها في Drive) في commit واحد.
+// ترفع الملفات واحدًا واحدًا (opt.step ملفًا كحد أقصى في الطلب) ويُحفظ ما رُفع فلا يُعاد رفعه.
+// opt.skip = معرّفات فشلت في هذه المحاولة فلا تُعاد الآن.
+// ترجع { done: [id], paths, failed: [{id, error}], more, wait, error }
+function publishRows_(rows, who, opt){
+  opt = opt || {};
+  var step = opt.step || Infinity, skip = opt.skip || [];
+  var cache = CacheService.getScriptCache(), cfg = null, sent = 0;
+  var out = { done: [], paths: {}, failed: [], more: false, wait: 0, error: "" };
+  var ready = [], links = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (r.from) { links.push(r); continue; }
+    if (skip.indexOf(r.id) !== -1) continue;
+    var sha = cache.get("ph_sha_" + r.id);
+    if (!sha) {
+      if (sent >= step) { out.more = true; continue; }
+      if (!cfg) cfg = ghCfg_();
+      if (sent) Utilities.sleep(PH_PAUSE_MS);
+      sent++;
+      try {
+        sha = uploadBlob_(cfg, r);
+        cache.put("ph_sha_" + r.id, sha, 21600);
+      } catch (e) {
+        if (e.fatal) throw e;
+        if (e.wait) { out.wait = e.wait; out.error = e.message; return out; }
+        out.failed.push({ id: r.id, error: e.message });
+        continue;
+      }
+    }
+    ready.push({ row: r, sha: sha });
+  }
+  if (out.more || (!ready.length && !links.length)) return out;
+  try {
+    out.paths = publishImages_(ready.map(function(x){ return { itemNos: x.row.itemNos, sha: x.sha }; }), who,
+                               links.map(function(x){ return { from: x.from, to: x.itemNos[0] }; }));
+  } catch (e) {
+    if (!e.wait) throw e;
+    out.wait = e.wait; out.error = e.message; return out;
+  }
+  ready.forEach(function(x){ out.done.push(x.row.id); try { DriveApp.getFileById(x.row.fileId).setTrashed(true); } catch (e) {} });
+  links.forEach(function(x){ out.done.push(x.id); });
+  return out;
+}
+
+// للصفحات القديمة التي لا ترسل step: أي نقص يُعرض كخطأ
+function mustPublish_(out){
+  if (out.wait) throw new Error(out.error);
+  if (out.failed.length) throw new Error("تعذّر نشر " + out.failed.length + " صورة: " + out.failed[0].error);
+}
+function markRows_(rows, ids, status, who){
+  rows.forEach(function(r){ if (ids.indexOf(r.id) !== -1) photoDecide_(r.row, status, who); });
 }
 
 // ---------------------------------------------------------------------
@@ -2056,10 +2123,12 @@ API.img_upload = function(req){
 API.img_publish = function(req){
   var who = photoAdmin_(req);
   var rows = photoRows_().filter(function(x){ return x.status === PH_STAGED; });
-  if (!rows.length) return { count: 0, paths: {} };
-  var paths = publishRows_(rows, who);
-  rows.forEach(function(r){ photoDecide_(r.row, PH_PUBLISHED, who); });
-  return { count: rows.length, paths: paths };
+  if (!rows.length) return { count: 0, done: [], paths: {}, failed: [], more: false, wait: 0 };
+  var out = publishRows_(rows, who, { step: req.step ? PH_STEP : 0, skip: (req.skip || []).map(String) });
+  markRows_(rows, out.done, PH_PUBLISHED, who);
+  if (!req.step) mustPublish_(out);
+  out.count = out.done.length;
+  return out;
 };
 
 // ربط صنف بصورة صنف آخر موجودة على الموقع (بدون رفع ولا نسخ الملف)
@@ -2110,7 +2179,9 @@ API.img_decide = function(req){
   var r = pendingRows_().filter(function(x){ return x.id === String(req.id); })[0];
   if (!r) throw fatal_("الصورة غير موجودة أو تمت معالجتها");
   if (req.decision === "approve") {
-    var paths = publishRows_([r], who + " (اعتمد صورة " + r.by + ")");
+    var out = publishRows_([r], who + " (اعتمد صورة " + r.by + ")");
+    mustPublish_(out);
+    var paths = out.paths;
     photoDecide_(r.row, PH_APPROVED, who);
     return { status: "approved", path: paths[r.itemNos[0]], paths: paths };
   }
@@ -2129,9 +2200,10 @@ API.img_decide_batch = function(req){
   var rows = pendingRows_().filter(function(x){ return ids.indexOf(x.id) !== -1; });
   if (!rows.length) return { done: [], paths: {} };
   if (req.decision === "approve") {
-    var paths = publishRows_(rows, who + " (اعتمد صور موظفين)");
-    rows.forEach(function(r){ photoDecide_(r.row, PH_APPROVED, who); });
-    return { done: rows.map(function(r){ return r.id; }), paths: paths };
+    var out = publishRows_(rows, who + " (اعتمد صور موظفين)", { step: req.step ? PH_STEP : 0, skip: (req.skip || []).map(String) });
+    markRows_(rows, out.done, PH_APPROVED, who);
+    if (!req.step) mustPublish_(out);
+    return out;
   }
   if (req.decision === "reject") {
     rows.forEach(function(r){ photoDecide_(r.row, PH_REJECTED, who); try { DriveApp.getFileById(r.fileId).setTrashed(true); } catch (e) {} });

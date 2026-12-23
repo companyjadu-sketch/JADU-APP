@@ -127,6 +127,20 @@ const firebaseConfig = {
 
 let db = null;
 let auth = null;
+// أول قراءة لحالة الدخول تأخذ نحو ثانية بعد فتح الصفحة (استعادة الجلسة المحفوظة).
+// قبلها يكون auth.currentUser فارغًا حتى لو الجلسة سليمة، فكان يظهر نموذج الدخول بلا داعٍ.
+let authStateKnown = false;
+const authStateWaiters = [];
+function markAuthStateKnown_(){
+  if (authStateKnown) return;
+  authStateKnown = true;
+  authStateWaiters.splice(0).forEach(fn => { try { fn(); } catch(e){ console.warn(e); } });
+}
+function whenAuthStateKnown_(fn){
+  if (authStateKnown) { fn(); return; }
+  authStateWaiters.push(fn);
+  setTimeout(markAuthStateKnown_, 4000); // احتياط: لا ننتظر أكثر من 4 ثوانٍ مهما حصل
+}
 let firebaseReady = false;
 
 // الإيميلات المسموح لها بدخول الإدارة العامة (نفس القائمة لازم تكون بقواعد Firestore)
@@ -178,6 +192,7 @@ function initFirebase(){
     auth.onAuthStateChanged(user => {
       // المسموح فقط: حسابات الإدارة + حسابا الموظفين. أي حساب آخر (مثل sync-bot) يُخرَج فورًا
       if (user && !isAdminEmail(user.email) && !isStaffUser(user)) { auth.signOut(); return; }
+      markAuthStateKnown_();
       const isAdmin = !!(user && isAdminEmail(user.email));
       const el = document.getElementById('adminUserEmail');
       if (el) el.textContent = isAdmin ? user.email : "";
@@ -491,6 +506,7 @@ function enterAdmin(){
 }
 function openAdminLogin(){
   if (!auth) { alertNoAuth(); return; }
+  if (!authStateKnown) { whenAuthStateKnown_(openAdminLogin); return; } // الجلسة المحفوظة لم تُستعد بعد
   const u = auth.currentUser;
   if (u && isAdminEmail(u.email)) { enterAdmin(); return; } // مسجّل دخول من قبل على هذا الجهاز
   setLoginMsg("");
@@ -606,6 +622,7 @@ function enterStaffAccount(){
 // يرجع true إذا تولّى الدخول بالحساب، و false إذا تعذّر (صفحة بلا نافذة الحساب أو Firebase غير متاح)
 function openStaffLogin(){
   if (!staffLoginOverlay || !auth) return false;
+  if (!authStateKnown) { whenAuthStateKnown_(openStaffLogin); return true; } // الجلسة المحفوظة لم تُستعد بعد
   if (staffSignedIn()) { enterStaffAccount(); return true; } // الهاتف مسجّل دخول من قبل
   // المدير موظف أيضًا في الحضور (إسلام): يدخل شاشة الموظف بحسابه الإداري.
   // بلا setEmpVia('account') حتى لا يُخرجه onAuthStateChanged (ذلك الشرط خاص بحسابات الموظفين).
@@ -2304,13 +2321,31 @@ if ('serviceWorker' in navigator) {
     get(k){ try { return JSON.parse(sessionStorage.getItem(k)); } catch(e){ return null; } },
     set(k, v){ try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, JSON.stringify(v)); } catch(e){} }
   };
-  let restoring = false, lastBase = ss.get(KEY);
+  // صفحة الموظفين: نتذكر آخر شاشة على هذا الجهاز (localStorage) لمدة 12 ساعة، فيفتح مباشرة حيث كنت.
+  // صفحة الزبائن: كما كانت (sessionStorage، تبويب واحد فقط) حتى لا يرى زبون شاشة غيره.
+  // الشاشات المحمية لا تُسترجع أصلًا إلا بدخول Firebase فعلي (انظر restore).
+  const NAV_TTL_MS = 12 * 60 * 60 * 1000;
+  const navStore = {
+    get(){
+      if (IS_CUSTOMER_PAGE) return ss.get(KEY);
+      try {
+        const raw = JSON.parse(localStorage.getItem(KEY));
+        if (raw && raw.at && Date.now() - raw.at < NAV_TTL_MS) return raw.s;
+      } catch(e){}
+      return null;
+    },
+    set(v){
+      if (IS_CUSTOMER_PAGE) { ss.set(KEY, v); return; }
+      try { v == null ? localStorage.removeItem(KEY) : localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), s: v })); } catch(e){}
+    }
+  };
+  let restoring = false, lastBase = navStore.get();
 
   function activeView(){ const v = document.querySelector('.view.active'); return v ? v.id.replace(/^view-/, '') : 'gate'; }
   function snapshot(){
     if (restoring) return;
     const view = activeView();
-    if (view === 'gate') { ss.set(KEY, null); ss.set(EMP_OK, null); lastBase = null; return; }
+    if (view === 'gate') { navStore.set(null); ss.set(EMP_OK, null); lastBase = null; return; }
     const input = document.getElementById('employeeSearchInput');
     const base = {
       view, step: employeeStep, role: currentViewerRole, entry: employeeEntryPoint,
@@ -2320,13 +2355,13 @@ if ('serviceWorker' in navigator) {
     };
     if (OVERLAYS.includes(view)) {
       if (!lastBase || OVERLAYS.includes(lastBase.view)) return;
-      ss.set(KEY, Object.assign({}, lastBase, { overlay: view }));
+      navStore.set(Object.assign({}, lastBase, { overlay: view }));
       return;
     }
     // شاشات أعمق من التي نعرف كيف نفتحها (أقسام الحضور الداخلية...) تُحفظ بأقرب شاشة أب
     if (/^att-/.test(view) && view !== 'att-admin' && view !== 'att-emp') base.view = 'att-admin';   // شاشات الحضور الإدارية الداخلية
     if (view === 'att-emp') base.role = 'employee';
-    lastBase = base; ss.set(KEY, base);
+    lastBase = base; navStore.set(base);
   }
   ['pagehide', 'beforeunload'].forEach(ev => window.addEventListener(ev, snapshot));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') snapshot(); });
@@ -2346,13 +2381,20 @@ if ('serviceWorker' in navigator) {
 
   async function restore(){
     if (DEEP_LINK_ITEM) return; // الرابط المباشر له الأولوية على الشاشة المحفوظة (يعالجه الكود في آخر الملف)
-    const s = ss.get(KEY);
+    const s = navStore.get();
     if (!s || !s.view || s.view === 'gate') return;
     const isAdminView = s.view === 'admin' || !!ADMIN_BTN[s.view] || (s.view === 'employee' && s.entry === 'admin');
     if (isAdminView) {
       if (IS_CUSTOMER_PAGE || !(await adminReady())) return;
     } else if ((s.view === 'employee' || s.view === 'att-emp') && s.role === 'employee') {
-      if (IS_CUSTOMER_PAGE || !ss.get(EMP_OK)) return;
+      if (IS_CUSTOMER_PAGE) return;
+      if (!ss.get(EMP_OK)) {
+        // تبويب جديد: لا علامة دخول بهذا التبويب، فنعتمد على حساب Firebase الفعلي (موظف أو إدارة)
+        const acct = await new Promise(res => whenAuthStateKnown_(() => res(staffSignedIn() || isAdminAccount_())));
+        if (!acct) return;
+        try { sessionStorage.setItem(EMP_OK, '1'); } catch(e){}
+        if (staffSignedIn()) setEmpVia('account');
+      }
     } else if (!(s.view === 'employee' && s.role === 'customer')) {
       return; // شاشة لا نعرف كيف نسترجعها بأمان — نبقى في الرئيسية
     }
@@ -2575,4 +2617,60 @@ function dlHref(page, extra){
     setTimeout(() => { dlWatch = false; dlLog('done'); }, 4000);
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run); else run();
+})();
+
+// ===== تحديث الكود تلقائيًا (فحص كل ساعة، وإعادة تحميل فقط حين يكون ذلك آمنًا) =====
+// الأسعار تُحدَّث أصلًا كل 5 دقائق (setInterval في loadItems). هنا نعالج النسخة القديمة من الكود
+// في صفحة تُركت مفتوحة لساعات: نقارن رقم ?v= الحالي لـ app.js بالموجود على الخادم.
+(function(){
+  const CHECK_EVERY_MS = 60 * 60 * 1000;   // فحص النسخة كل ساعة
+  const IDLE_BEFORE_RELOAD_MS = 60 * 1000; // لا لمس/كتابة لمدة دقيقة قبل إعادة التحميل
+  const RETRY_SAFE_MS = 15 * 1000;         // إعادة فحص "هل الوقت مناسب" كل 15 ثانية
+  // شاشات فيها عمل غير محفوظ: لا نعيد التحميل وهي ظاهرة
+  const BUSY_VIEWS = ['view-share-cart', 'view-photo-basket', 'view-admin-photos', 'view-att-emp', 'view-att-person'];
+
+  let lastTouch = Date.now(), lastCheck = Date.now(), pending = false, safeTimer = null;
+  ['pointerdown','touchstart','keydown','input','wheel'].forEach(ev =>
+    window.addEventListener(ev, () => { lastTouch = Date.now(); }, { passive: true, capture: true }));
+
+  function loadedVersion_(){
+    const s = document.querySelector('script[src*="app.js"]');
+    const m = s && /[?&]v=([^&]+)/.exec(s.getAttribute('src') || '');
+    return m ? m[1] : null;
+  }
+  function unsafeReason_(){
+    if (Date.now() - lastTouch < IDLE_BEFORE_RELOAD_MS) return 'recent-touch';
+    if (document.visibilityState !== 'visible') return null; // الصفحة مخفية: لا أحد يفقد شيئًا
+    if (document.querySelector('.dlg-overlay.open, .pin-overlay.open, .cam-overlay.open, .pu-modal.open, .modal.open, [class*="overlay"].open')) return 'overlay-open';
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && (a.value || '').length) return 'typing';
+    const v = document.querySelector('.view.active');
+    if (v && BUSY_VIEWS.includes(v.id)) return 'busy-view';
+    if (document.querySelector('#puOpen.busy')) return 'uploading';
+    return null;
+  }
+  function tryReload_(){
+    clearTimeout(safeTimer); safeTimer = null;
+    if (!pending) return;
+    if (unsafeReason_()) { safeTimer = setTimeout(tryReload_, RETRY_SAFE_MS); return; }
+    // آخر شاشة محفوظة تلقائيًا (pagehide) وتُستعاد بعد التحميل
+    location.reload();
+  }
+  async function checkVersion_(){
+    lastCheck = Date.now();
+    const cur = loadedVersion_();
+    if (!cur || pending || !navigator.onLine) return;
+    try {
+      const r = await fetch(location.pathname + (location.search || ''), { cache: 'no-store', credentials: 'same-origin' });
+      if (!r.ok) return;
+      const html = await r.text();
+      const m = /app\.js\?v=([A-Za-z0-9]+)/.exec(html);
+      if (m && m[1] !== cur) { pending = true; tryReload_(); }
+    } catch(e) { /* لا إنترنت الآن: نحاول في الساعة القادمة */ }
+  }
+  setInterval(checkVersion_, CHECK_EVERY_MS);
+  // رجوع من تبويب/شاشة مقفلة بعد أكثر من ساعة: افحص فورًا
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastCheck > CHECK_EVERY_MS) checkVersion_();
+  });
 })();

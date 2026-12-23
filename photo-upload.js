@@ -20,7 +20,7 @@ const API_URL = "https://script.google.com/macros/s/AKfycbwu4D9_kR2wWv7EVFQ7UA06
 const DEMO = /[?&]img-demo/.test(location.search);
 const DEMO_ROLE = ((location.search.match(/img-demo=(admin|staff|none)/) || [])[1]) || 'admin';
 const FLAKY = /[?&]flaky/.test(location.search);           // محاكاة انقطاع الإنترنت أثناء المعاينة
-const MAX_FILES = 100, MAX_SIDE = 1200;
+const MAX_FILES = 150, MAX_SIDE = 1200;
 const LS_DEV = 'jadu_att_device';                          // معرّف الهاتف الذي ينشئه نظام الحضور
 const LS_ROLE = 'jadu_photo_role_v1';
 
@@ -581,25 +581,43 @@ function setLocalImage(itemNo, src){
   try { if(typeof ITEM_IMAGES !== 'undefined' && src) ITEM_IMAGES[String(itemNo)] = src; } catch(e){}
   try { if(typeof renderResults === 'function') renderResults(); } catch(e){}
 }
+// النشر على خطوات قصيرة: الخادم يرفع بضع صور في كل طلب ثم ينشرها كلها في commit واحد.
+// ينتظر إذا طلب GitHub ذلك، ويتخطى الفاشلة (تبقى محفوظة لإعادة المحاولة).
+async function publishSteps(action, data, onNote){
+  const failed = new Map();
+  let waits = 0, drops = 0;
+  for(;;){
+    let r;
+    try { r = await api(action, Object.assign({ step: true, skip: [...failed.keys()] }, data)); }
+    catch(e){ if(e.network && ++drops < 6){ await waitOnline(6000); continue; } throw e; }
+    drops = 0;
+    (r.failed || []).forEach(f => failed.set(f.id, f.error));
+    if(r.wait){
+      if(++waits > 5 || r.wait > 600) throw new Error(r.error);
+      onNote(`GitHub طلب الانتظار — المتابعة بعد ${r.wait} ثانية`);
+      await sleep(r.wait * 1000);
+      continue;
+    }
+    if(!r.more) return { done: r.done, paths: r.paths || {}, failed };
+    onNote('جارِ النشر صورة بعد صورة…');
+  }
+}
 // الإدارة: الصور المرفوعة (staged) تُنشر كلها دفعة واحدة = commit واحد في GitHub (فلا يُعاد بناء الموقع مئات المرات)
 async function publishStaged(){
-  for(let attempt = 0; attempt < 6; attempt++){
-    const staged = LIST.filter(it => it.st === 'staged');
-    if(!staged.length || ROLE !== 'admin') return;
-    try {
-      await api('img_publish');
-      for(const it of staged){
-        it.st = 'done'; it.msg = '✓ نُشرت — تظهر للجميع خلال دقيقة';
-        if(it.blob){ const lu = URL.createObjectURL(it.blob); nosOf(it).forEach(n => setLocalImage(n, lu)); }
-        delete it.blob; const u = rt(it).url; if(u){ rt(it).url = ''; try { URL.revokeObjectURL(u); } catch(e){} }
-        await persist(it); refresh(it);
-      }
-      return;
-    } catch(e){
-      if(e.network){ await waitOnline(6000); continue; }
-      staged.forEach(it => { it.msg = e.message; refresh(it); });
-      return;                                            // خطأ نهائي (مثل مفتاح GitHub): تبقى الصور محفوظة وتظهر «إعادة محاولة النشر»
+  const staged = LIST.filter(it => it.st === 'staged');
+  if(!staged.length || ROLE !== 'admin') return;
+  const note = t => staged.forEach(it => { it.msg = t; refresh(it); });
+  try {
+    const { failed } = await publishSteps('img_publish', {}, note);
+    for(const it of staged){
+      if(failed.has(it.id)){ it.msg = 'فشل النشر: ' + failed.get(it.id); refresh(it); continue; }
+      it.st = 'done'; it.msg = '✓ نُشرت — تظهر للجميع خلال دقيقة';
+      if(it.blob){ const lu = URL.createObjectURL(it.blob); nosOf(it).forEach(n => setLocalImage(n, lu)); }
+      delete it.blob; const u = rt(it).url; if(u){ rt(it).url = ''; try { URL.revokeObjectURL(u); } catch(e){} }
+      await persist(it); refresh(it);
     }
+  } catch(e){
+    note(e.message);                                     // تبقى الصور محفوظة وتظهر «إعادة محاولة النشر»
   }
 }
 async function runQueue(){
@@ -755,7 +773,8 @@ apView.addEventListener('click', async e => {
     let fail = '';
     try {
       for(let i = 0; i < todo.length; i += 100){
-        const chunk = todo.slice(i, i + 100), r = await api('img_decide_batch', { ids: chunk.map(p => p.id), decision: 'approve' });
+        const chunk = todo.slice(i, i + 100), r = await publishSteps('img_decide_batch', { ids: chunk.map(p => p.id), decision: 'approve' }, t => { all.textContent = t; });
+        if(r.failed.size) fail = `تعذّر نشر ${r.failed.size} صورة: ${[...r.failed.values()][0]}`;
         (r.done || []).forEach(id => { const p = PENDING.find(x => x.id === id); if(p) pNos(p).forEach(n => setLocalImage(n, PIMG.get(id) || (r.paths || {})[n])); });
         PENDING = PENDING.filter(x => !(r.done || []).includes(x.id)); setCount(PENDING.length);
       }
