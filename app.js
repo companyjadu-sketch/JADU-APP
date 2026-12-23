@@ -713,6 +713,7 @@ const CAT_ICONS = {
   equip: '<svg viewBox="0 0 24 24" fill="#FF6B5E"><path d="M7 2c.3 1.6-1.2 2-1.2 3.6C5.8 6.8 6.8 7.5 8 7.5s2.2-.7 2.2-1.9C10.2 4 8.7 3.6 9 2c-.9.3-1.4 1-1.4 1.8C7.6 3 7.1 2.3 7 2Z"/><path d="M13.5 2.2c.3 1.4-1.1 1.8-1.1 3.2 0 1.1.9 1.7 2 1.7s2-.6 2-1.7c0-1.4-1.4-1.8-1.1-3.2-.8.3-1.3 1-1.3 1.7-.1-.7-.5-1.4-.5-1.7Z"/><path d="M3 10a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9Z"/><circle cx="8" cy="14.5" r="1.5" fill="#1B1917"/><circle cx="12" cy="14.5" r="1.5" fill="#1B1917"/><circle cx="16" cy="14.5" r="1.5" fill="#1B1917"/></svg>',
   accessories: '<svg viewBox="0 0 24 24" fill="#FFC15E"><path d="M8.5 2a1 1 0 0 1 1 1v5.6a3.2 3.2 0 0 1-1.8 2.9l-.2.1V21a1 1 0 1 1-2 0v-9.4l-.2-.1A3.2 3.2 0 0 1 3.5 8.6V3a1 1 0 1 1 2 0v5.2h.5V3a1 1 0 1 1 2 0v5.2h.5V3a1 1 0 0 1 1-1Z"/><path d="M17 2c-2.2 0-4 2-4 5.4 0 2.4 1.2 4.1 3 4.7V21a1 1 0 1 0 2 0V12.1c1.8-.6 3-2.3 3-4.7C21 4 19.2 2 17 2Z"/></svg>',
   spareparts: '<svg viewBox="0 0 24 24" fill="#9AA7B5"><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+  other: '<svg viewBox="0 0 24 24" fill="#9A9484"><circle cx="5" cy="12" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/></svg>',
   cleaning: '<svg viewBox="0 0 24 24" fill="#6FCF8E"><path d="M11 2a1 1 0 0 1 1 1v3.2l3.6-1.6a1 1 0 1 1 .8 1.8l-4 1.8a1 1 0 0 1-.4.1v.7l4.8 2.8a1 1 0 1 1-1 1.7L12 11l-3.8 2.5a1 1 0 1 1-1-1.7L12 9v-.8L6.2 5.5a1 1 0 1 1 .8-1.8L11 5.2V3a1 1 0 0 1 1-1Z" fill-opacity=".55"/><path d="M9.5 15h5l1.8 6.3a1 1 0 0 1-1 1.7H8.7a1 1 0 0 1-1-1.7L9.5 15Z"/></svg>'
 };
 const CATEGORY_GROUPS = [
@@ -722,6 +723,9 @@ const CATEGORY_GROUPS = [
   { label: "قطع غيار", values: ["قطع غيار", "قطع غيار مكينة قهوة"], icon: CAT_ICONS.spareparts },
   { label: "معدات نظافة", values: ["معدات نظافة"], icon: CAT_ICONS.cleaning }
 ];
+// «أخرى»: كل صنف لا يضمه تصنيف أعلاه (مثل «عام» و«خزائن» وأي تصنيف جديد)
+const GROUPED_CATS = new Set(CATEGORY_GROUPS.flatMap(g => g.values || []));
+CATEGORY_GROUPS.push({ label: "أخرى", other: true, values: { includes: c => !GROUPED_CATS.has(c) }, icon: CAT_ICONS.other });
 let activeCategoryValues = null; // null = بدون فلترة (الكل)
 
 function mapRow(r){
@@ -913,7 +917,7 @@ function renderCategoryGrid(containerId, onSelect){
   const wrap = document.getElementById(containerId);
   if(!wrap) return;
   wrap.innerHTML = CATEGORY_GROUPS.map((g, i) =>
-    `<button class="cat-box ${g.values === null ? 'all' : ''}" data-idx="${i}" aria-label="تصفية حسب: ${escapeHtml(g.label)}">
+    `<button class="cat-box ${g.values === null ? 'all' : ''}${g.other ? ' other' : ''}" data-idx="${i}" aria-label="تصفية حسب: ${escapeHtml(g.label)}">
       <span class="cat-icon">${g.icon}</span>
       <span>${g.label}</span>
     </button>`
@@ -942,6 +946,11 @@ function selectGateCategory_(group){
 }
 renderCategoryGrid('employeeCategoryGrid', selectEmployeeCategory_); // ثابتة، ما تعتمد على تحميل بيانات الشيت
 renderCategoryGrid('gateCategoryGrid', selectGateCategory_);
+// بحث الرئيسية: يفتح شاشة البحث على كل الأصناف ويضع المؤشر في الحقل (ضمن نفس اللمسة فتظهر لوحة المفاتيح)
+document.getElementById('homeSearchBtn')?.addEventListener('click', () => {
+  selectGateCategory_(CATEGORY_GROUPS[0]);
+  document.getElementById('employeeSearchInput').focus({ preventScroll: true });
+});
 
 // يقسّم نص البحث إلى قطع بحسب الفراغات (بحث بالأجزاء: "كرب فر كهرب" -> ["كرب","فر","كهرب"])
 function tokenizeQuery(q){
@@ -1053,7 +1062,7 @@ document.getElementById('employeeSearchInput')?.addEventListener('input', () => 
 // أيقونة التصنيف كبديل عن الصورة في مربع الصورة الصغير
 function categoryIcon(category){
   const c = String(category || '').trim();
-  const g = CATEGORY_GROUPS.find(g => g.values && g.values.includes(c));
+  const g = CATEGORY_GROUPS.find(g => !g.other && g.values && g.values.includes(c));
   return g ? g.icon : CAT_ICONS.all;
 }
 
@@ -1517,7 +1526,7 @@ function renderAdminOverview(){
     </div>
     <div class="dup-list" style="margin-bottom:18px;">
       ${dupNumbers.map(num => `
-        <div style="font-size:11.5px; color:var(--steel-500); font-weight:600; margin:10px 0 6px;">رقم الصنف ${escapeHtml(num)} — ${numberGroups[num].length} أصناف</div>
+        <div style="font-size:12px; color:var(--steel-500); font-weight:600; margin:10px 0 6px;">رقم الصنف ${escapeHtml(num)} — ${numberGroups[num].length} أصناف</div>
         ${numberGroups[num].map(it => `
           <button class="item-row" data-num="${escapeHtml(it.number)}" style="margin-bottom:6px;">
             <div class="ir-body">

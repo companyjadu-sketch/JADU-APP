@@ -17,7 +17,7 @@
 .att-card .tx span{ display:block; font-size:12.5px; color:var(--steel-500); margin-top:2px; }
 
 /* حالات */
-.att-pill{ display:inline-block; font-size:11.5px; font-weight:700; border-radius:20px; padding:2px 9px; line-height:1.6; white-space:nowrap; }
+.att-pill{ display:inline-block; font-size:12px; font-weight:700; border-radius:20px; padding:2px 9px; line-height:1.6; white-space:nowrap; }
 .att-pill.ok{ background:rgba(111,207,142,.15); color:var(--ok); }
 .att-pill.warn{ background:rgba(255,184,0,.15); color:#FFC94D; }
 .att-pill.bad{ background:rgba(255,107,94,.15); color:var(--warn); }
@@ -89,10 +89,10 @@
 
 /* جدول الأيام الملوّن */
 .att-heat-wrap{ overflow-x:auto; margin:0 -4px; padding:0 4px 6px; }
-.att-heat{ border-collapse:separate; border-spacing:3px; font-size:11.5px; }
+.att-heat{ border-collapse:separate; border-spacing:3px; font-size:12px; }
 .att-heat th{ font-weight:500; color:var(--steel-500); font-family:'IBM Plex Mono', monospace; padding:0 0 2px; min-width:30px; }
 .att-heat th.name, .att-heat td.name{ position:sticky; right:0; background:var(--surface); text-align:right; padding-left:6px; white-space:nowrap; font-family:'Tajawal', sans-serif; color:var(--steel-900); font-weight:700; font-size:12px; z-index:1; }
-.att-heat td.c{ width:30px; height:30px; border-radius:6px; text-align:center; font-family:'IBM Plex Mono', monospace; font-size:10.5px; font-weight:700; cursor:pointer; }
+.att-heat td.c{ width:30px; height:30px; border-radius:6px; text-align:center; font-family:'IBM Plex Mono', monospace; font-size:12px; font-weight:700; cursor:pointer; }
 .att-heat td.c.ok{ background:rgba(111,207,142,.2); color:var(--ok); }
 .att-heat td.c.t2{ background:rgba(255,184,0,.22); color:#FFC94D; }
 .att-heat td.c.bad{ background:rgba(255,107,94,.25); color:#FF8A80; }
@@ -100,17 +100,17 @@
 .att-heat td.c.ex{ background:var(--steel-200); color:var(--steel-500); }
 .att-heat td.c.off{ background:transparent; color:var(--line); cursor:default; }
 .att-heat td.c.none{ background:transparent; border:1px dashed var(--line); cursor:default; }
-.att-legend{ display:flex; flex-wrap:wrap; gap:6px 12px; font-size:11.5px; color:var(--steel-500); margin-top:8px; }
+.att-legend{ display:flex; flex-wrap:wrap; gap:6px 12px; font-size:12px; color:var(--steel-500); margin-top:8px; }
 .att-legend i{ display:inline-block; width:10px; height:10px; border-radius:3px; margin-left:4px; vertical-align:-1px; }
 
 /* المخطط */
 .att-chart svg{ display:block; width:100%; height:auto; }
 .att-chart .ax{ stroke:var(--line); }
 .att-chart .grid{ stroke:var(--line); stroke-dasharray:2 3; }
-.att-chart text{ fill:var(--steel-500); font-family:'Tajawal', sans-serif; font-size:10.5px; }
-.att-chart text.num{ font-family:'IBM Plex Mono', monospace; font-size:10px; }
-.att-chart text.title{ fill:var(--steel-900); font-size:11.5px; font-weight:700; }
-.att-chart text.lim{ fill:#FFC94D; font-size:10px; }
+.att-chart text{ fill:var(--steel-500); font-family:'Tajawal', sans-serif; font-size:12px; }
+.att-chart text.num{ font-family:'IBM Plex Mono', monospace; font-size:12px; }
+.att-chart text.title{ fill:var(--steel-900); font-size:12px; font-weight:700; }
+.att-chart text.lim{ fill:#FFC94D; font-size:12px; }
 
 .att-sum{ border:1px solid var(--line); border-radius:11px; padding:12px; margin-bottom:10px; }
 .att-sum .top{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
@@ -124,7 +124,7 @@
 .att-log-item:last-child{ border-bottom:none; }
 .att-log-item .h{ display:flex; justify-content:space-between; gap:8px; }
 .att-log-item .h b{ font-size:13px; direction:ltr; }
-.att-log-item .h span{ font-size:11.5px; color:var(--steel-500); font-family:'IBM Plex Mono', monospace; white-space:nowrap; }
+.att-log-item .h span{ font-size:12px; color:var(--steel-500); font-family:'IBM Plex Mono', monospace; white-space:nowrap; }
 .att-log-item .t{ color:#FF8A80; font-size:12px; font-weight:700; margin-top:3px; }
 .att-log-item .d{ color:var(--steel-500); font-size:12.5px; margin-top:2px; line-height:1.6; }
 .att-emp-row{ display:grid; grid-template-columns:minmax(0,1fr) 64px auto; gap:8px; align-items:center; margin-bottom:10px; }
@@ -138,7 +138,7 @@
 .att-kv{ display:grid; grid-template-columns:1fr auto; gap:8px 12px; font-size:13px; }
 .att-kv span{ color:var(--steel-500); }
 .att-kv b{ font-family:'IBM Plex Mono', monospace; text-align:left; }
-.att-kv b small{ font-family:'Tajawal', sans-serif; font-weight:500; color:var(--steel-500); font-size:11.5px; }
+.att-kv b small{ font-family:'Tajawal', sans-serif; font-weight:500; color:var(--steel-500); font-size:12px; }
 .att-row-diff{ border-right:3px solid #FF8A80; padding-right:8px; border-radius:0; }
 .att-heat td.c.op{ box-shadow:inset 0 3px 0 0 var(--steel-900); }
 .att-heat td.c.op.diff{ box-shadow:inset 0 3px 0 0 var(--steel-900), inset 0 0 0 2px #FF8A80; }
@@ -186,12 +186,12 @@
 .att-score .nums b.c-bad{ color:#FF8A80; }
 .att-bar{ height:7px; border-radius:6px; background:var(--steel-200); overflow:hidden; margin-top:12px; }
 .att-bar i{ display:block; height:100%; border-radius:6px; background:var(--ok); }
-.att-bar-cap{ display:flex; justify-content:space-between; font-size:11.5px; color:var(--steel-500); margin-top:4px; }
+.att-bar-cap{ display:flex; justify-content:space-between; font-size:12px; color:var(--steel-500); margin-top:4px; }
 .att-cal{ display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:5px; }
-.att-cal .h{ text-align:center; font-size:11.5px; color:var(--steel-500); font-weight:700; }
+.att-cal .h{ text-align:center; font-size:12px; color:var(--steel-500); font-weight:700; }
 .att-cal .c{ position:relative; border-radius:8px; min-height:46px; display:flex; align-items:flex-end; justify-content:center; padding-bottom:6px;
   font-family:'IBM Plex Mono', monospace; font-size:13px; font-weight:700; border:1px dashed var(--line); color:var(--steel-500); }
-.att-cal .c small{ position:absolute; top:3px; right:5px; font-size:9.5px; font-weight:500; opacity:.8; }
+.att-cal .c small{ position:absolute; top:3px; right:5px; font-size:12px; font-weight:500; opacity:.8; }
 .att-cal .c[data-id]{ cursor:pointer; }
 .att-cal .c.off{ border:none; opacity:.5; }
 .att-cal .c.ok{ border:none; background:rgba(111,207,142,.2); color:var(--ok); }
@@ -201,7 +201,7 @@
 .att-cal .c.ex, .att-cal .c.lv, .att-cal .c.tr, .att-cal .c.cl{ border:none; background:var(--steel-200); color:var(--steel-500); }
 
 /* الخروج المؤقت */
-.att-exit-line .att-pill{ font-size:10.5px; padding:0 7px; margin-inline-start:4px; vertical-align:1px; }
+.att-exit-line .att-pill{ font-size:12px; padding:0 7px; margin-inline-start:4px; vertical-align:1px; }
 .att-exit-note{ color:var(--steel-500); }
 .att-exit-today{ margin-top:8px; }
 .att-exit-today .att-exit-line{ display:block; font-size:12.5px; color:var(--steel-600, #c9d1dc); margin-top:4px; line-height:1.6; }

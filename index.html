@@ -128,7 +128,7 @@
 <script src="item-images.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js"></script>
 
-<link rel="stylesheet" href="app.css?v=20261224b">
+<link rel="stylesheet" href="app.css?v=20261224c">
 </head>
 <body data-page="customer">
 
@@ -143,8 +143,12 @@
       <!-- الصورة الثابتة لا تُحمَّل إلا إذا تعذّر تشغيل الفيديو -->
       <img id="heroLogo" data-src="jadu-logo.jpg" alt="شركة جادو — لإستيراد معدات المطاعم والمقاهي" hidden>
     </div>
+    <button type="button" class="home-search" id="homeSearchBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <span>ابحث برقم الصنف أو الاسم…</span>
+    </button>
     <div class="headline">
-      <p>اختر التصنيف للتصفح</p>
+      <p>أو اختر التصنيف للتصفح</p>
     </div>
     <div class="cat-grid" id="gateCategoryGrid"><!-- تُبنى ديناميكيًا --></div>
     <!-- ============ بيانات التواصل مع الشركة ============ -->
@@ -169,7 +173,7 @@
         <span class="contact-text contact-link ltr">Company.jadu@gmail.com</span>
       </a>
     </section>
-    <footer>© شركة جادو — لإستيراد معدات المطاعم والمقاهي<br><span style="opacity:.6; font-size:10.5px;">آخر تحديث: 1 أكتوبر 2026</span></footer>
+    <footer>© شركة جادو — لإستيراد معدات المطاعم والمقاهي<br><span style="opacity:.6; font-size:12px;">آخر تحديث: 1 أكتوبر 2026</span></footer>
   </div>
 
   <!-- ============ واجهة الموظف — بحث الأصناف ============ -->
@@ -189,7 +193,7 @@
     <!-- شاشة البحث -->
     <div id="employeeSearchScreen" style="display:none;">
       <div class="search-row">
-        <span class="sr-wrap"><input type="text" id="employeeSearchInput" placeholder="ابحث برقم الصنف أو الاسم…"><button type="button" class="sr-clr" id="employeeSearchClear" aria-label="مسح نص البحث">×</button></span>
+        <span class="sr-wrap"><input type="text" id="employeeSearchInput" aria-label="بحث برقم الصنف أو الاسم" placeholder="ابحث برقم الصنف أو الاسم…"><button type="button" class="sr-clr" id="employeeSearchClear" aria-label="مسح نص البحث">×</button></span>
         <button class="scan-btn" id="employeeScanBtn" title="مسح رمز QR" aria-label="مسح رمز QR">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/>
@@ -297,6 +301,6 @@
     <button type="button" class="lb-btn" id="lbIn" aria-label="تكبير">+</button>
   </div>
 </div>
-<script src="app.js?v=20261224b"></script>
+<script src="app.js?v=20261224c"></script>
 </body>
 </html>

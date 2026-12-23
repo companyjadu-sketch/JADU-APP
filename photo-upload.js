@@ -914,7 +914,7 @@ $('#puClearAll').addEventListener('click', async () => {
   await authSettled();
   refreshAccess();
   try { if(typeof auth !== 'undefined' && auth) { let first = true; auth.onAuthStateChanged(() => { if(first){ first = false; return; } refreshAccess(); }); } } catch(e){}
-  if(DEMO){ const t = document.createElement('div'); t.style.cssText = 'position:fixed;bottom:6px;left:6px;z-index:60;background:#C9962B;color:#000;font:700 11px Tajawal,sans-serif;padding:3px 8px;border-radius:6px;opacity:.9;pointer-events:none'; t.textContent = 'معاينة تجريبية — الحساب: ' + (DEMO_ROLE === 'admin' ? 'إدارة' : DEMO_ROLE === 'staff' ? 'موظف' : 'غير مسجّل'); document.body.appendChild(t); }
+  if(DEMO){ const t = document.createElement('div'); t.style.cssText = 'position:fixed;bottom:6px;left:6px;z-index:60;background:#C9962B;color:#000;font:700 12px Tajawal,sans-serif;padding:3px 8px;border-radius:6px;opacity:.9;pointer-events:none'; t.textContent = 'معاينة تجريبية — الحساب: ' + (DEMO_ROLE === 'admin' ? 'إدارة' : DEMO_ROLE === 'staff' ? 'موظف' : 'غير مسجّل'); document.body.appendChild(t); }
 })();
 async function ensureItemsQuiet(){ try { if(typeof loadItems === 'function') loadItems(); } catch(e){} }
 })();
