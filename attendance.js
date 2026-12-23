@@ -57,7 +57,7 @@ const ICON = {
 // =====================================================================
 // أي إجراء يبدأ بـ emp_ أو admin_ ويكتب في الشيت يحمل معرّف طلب rid، فيتجاهل الخادم تكراره (ضغطتان أو إعادة إرسال).
 // القراءة فقط مستثناة. إجراء جديد (مثل خروج مؤقت/رجوع) يُعدّ كتابة تلقائيًا ما لم يُضف هنا.
-const READ_ACTIONS = new Set(["device_check", "config", "emp_status", "admin_month", "admin_log"]);
+const READ_ACTIONS = new Set(["device_check", "config", "emp_status", "emp_request_status", "admin_month", "admin_log"]);
 const isWriteAction = a => /^(emp_|admin_)/.test(a) && !READ_ACTIONS.has(a);
 const newRid = () => "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 async function call(action, data, opts){
@@ -372,10 +372,10 @@ function askIdentity(change){
           updateEmpCard(); closeSheet(); resolve(MY);
         } else {
           const cur = getMe();
-          setMe(cur && cur.name ? Object.assign(cur, { pending: r.requested }) : { name: "", pending: r.requested });
+          setMe(cur && cur.name ? Object.assign(cur, { pending: r.requested, code: r.code }) : { name: "", pending: r.requested, code: r.code });
           openSheet(`<div class="att-alert warn"><b>بانتظار موافقة الإدارة</b>طلبت تسجيل هذا الهاتف باسم ${esc(r.requested)}.
             ${r.current ? `يبقى الهاتف باسم ${esc(r.current)} حتى توافق الإدارة.` : ""}
-            تواصل مع الإدارة للموافقة.</div><div class="att-btns"><button class="att-btn main" id="attResOk">حسنًا</button></div>`);
+            </div>${codeBox(r.code)}<div class="att-btns"><button class="att-btn main" id="attResOk">حسنًا</button></div>`);
           $("#attResOk").onclick = closeSheet;
           resolve(null);
         }
@@ -384,9 +384,29 @@ function askIdentity(change){
   });
 }
 
+// رمز الطلب الذي تقارنه الإدارة قبل الموافقة
+function codeBox(code){
+  return code ? `<div class="att-code"><span>رمز هذا الهاتف</span><b dir="ltr">${esc(code)}</b><small>أعطِ الرمز للإدارة لتوافق. الطلب صالح 24 ساعة.</small></div>` : "";
+}
+// يحدّث حالة طلب الربط المعلّق. يرجع رسالة إن رُفض الطلب أو انتهت صلاحيته
+async function syncPending(){
+  if (!(getMe() || {}).pending) return "";
+  const s = await call("emp_request_status"), me = getMe();
+  if (!me || !me.pending) return "";
+  if (s.state === "pending") { setMe(Object.assign(me, { code: s.code })); return ""; }
+  if (s.state === "approved") { if (!me.name) setMe({ name: me.pending }); else setMe({ name: me.name }); return ""; }
+  setMe(me.name ? { name: me.name } : null);
+  updateEmpCard();
+  return s.state === "rejected" ? "رفضت الإدارة طلب تسجيل هذا الهاتف."
+    : s.state === "expired" ? "انتهت صلاحية طلب التسجيل (24 ساعة). أرسله من جديد." : "لم يعد طلب التسجيل قائمًا. أرسله من جديد.";
+}
 async function refreshMe(){
+  if (!getMe()) return null;
+  // خادم أقدم لا يعرف حالة الطلب: نتجاهل الخطأ ونكمل
+  const note = await syncPending().catch(() => "");
+  if (note) alertMsg(note);
   const me = getMe();
-  if (!me) return null;
+  if (!me || !me.name) return null;
   try {
     MY = await call("emp_status"); lsSet(LS_MY, MY);
     if (me.name !== MY.emp.name || (me.pending && me.pending === MY.emp.name)) setMe({ name: MY.emp.name });
@@ -661,7 +681,12 @@ async function openEmployeeView(){
     body.innerHTML = '<div class="att-empty">اختر اسمك أولًا</div>';
     const st = await askIdentity();
     if (!st) { renderNoIdentity(); return; }
-  } else if (!me.name) { renderNoIdentity(); return; }
+  } else if (!me.name) {
+    renderNoIdentity();
+    const note = await syncPending().catch(() => "");
+    const cur = getMe();
+    if (!cur || !cur.name) { renderNoIdentity(note); return; }
+  }
   else {
     const c = cachedMy();
     if (c) { MY = c; renderEmployee(true); }
@@ -670,15 +695,14 @@ async function openEmployeeView(){
   try { await refreshMe(); renderEmployee(); }
   catch (e) { if (!MY) body.innerHTML = `<div class="att-empty">${esc(e.message)}</div>`; else renderEmployee(); }
 }
-function renderNoIdentity(){
+function renderNoIdentity(note){
   const me = getMe();
   $("#attEmpBody").innerHTML = me && me.pending
-    ? `<div class="att-alert warn"><b>بانتظار موافقة الإدارة</b>طلب تسجيل هذا الهاتف باسم ${esc(me.pending)} لم يُعتمد بعد. تواصل مع الإدارة.</div>
+    ? `<div class="att-alert warn"><b>بانتظار موافقة الإدارة</b>طلب تسجيل هذا الهاتف باسم ${esc(me.pending)} لم يُعتمد بعد.</div>${codeBox(me.code)}
        <div class="att-btns"><button class="att-btn" id="attPickAgain">تحديث</button></div>`
-    : '<div class="att-empty">لم يتم اختيار الموظف</div><div class="att-btns"><button class="att-btn main" id="attPickAgain">اختيار الموظف</button></div>';
+    : (note ? `<div class="att-alert warn">${esc(note)}</div>` : "") + '<div class="att-empty">لم يتم اختيار الموظف</div><div class="att-btns"><button class="att-btn main" id="attPickAgain">اختيار الموظف</button></div>';
   $("#attPickAgain").onclick = async () => {
-    if (me && me.pending) { try { const r = await call("emp_status"); MY = r; lsSet(LS_MY, r); setMe({ name: r.emp.name }); renderEmployee(); updateEmpCard(); } catch (e) { alertMsg(e.message); } }
-    else openEmployeeView();
+    openEmployeeView();
   };
 }
 
@@ -845,7 +869,7 @@ function renderEmployee(syncing){
     <div class="att-row" style="border:none;padding:0 0 12px"><div class="l"><b style="font-size:15px">${esc(MY.emp.name)}</b><small>${esc(attMonthTitle(MY.month))}</small></div>
       <div class="r"><button class="att-link" id="attNotMe">لست ${esc(firstName(MY.emp.name))}؟</button></div></div>
     ${syncing ? '<div class="att-hint" style="margin:-6px 0 10px"><span class="spinner"></span> جارِ التحديث…</div>' : ""}
-    ${me.pending ? `<div class="att-alert warn" style="padding:10px;font-size:12.5px">طلب تغيير الاسم إلى ${esc(me.pending)} بانتظار موافقة الإدارة.</div>` : ""}
+    ${me.pending ? `<div class="att-alert warn" style="padding:10px;font-size:12.5px">طلب تغيير الاسم إلى ${esc(me.pending)} بانتظار موافقة الإدارة.</div>${codeBox(me.code)}` : ""}
     ${rangeGroups(MY.records.filter(r => r.inStatus === ATT_STATUS.CLOSED && r.date > todayStr())).map(g => `<div class="att-alert info" style="padding:10px;font-size:12.5px"><strong>الشركة مغلقة ${esc(rangeText(g.dates))}</strong>${esc(g.note.replace(/^إغلاق الشركة — /, "السبب: "))}</div>`).join("")}
     ${staleOpen.map(x => `<div class="att-alert warn" style="padding:10px;font-size:12.5px"><b>خروج مؤقت مفتوح — ${esc(shortDate(x.date))}</b>خرجت الساعة ${esc(attFmt12(x.out))} ولم تسجّل رجوعك. لا يُحسب هذا الخروج حتى تسجّل وقت الرجوع.
       <div class="att-btns"><button class="att-btn main" data-exback="${esc(x.id)}">تسجيل وقت الرجوع</button></div></div>`).join("")}
@@ -1254,7 +1278,7 @@ function renderAdmin(syncing){
   const monthExits = (d.exits || []).slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : attToMin(b.out) - attToMin(a.out));
   const b = $("#attPendingBadge"); if (b && d.month === d.now.date.slice(0, 7)) { b.textContent = pendCount; b.style.display = pendCount ? "" : "none"; }
   const devHtml = devReq.map(x => `<div class="att-row" style="display:block"><div class="l"><b>${esc(x.current ? "تغيير اسم هاتف: " + x.current + " ← " + x.name : "هاتف جديد باسم " + x.name)}</b>
-    <small>${esc((x.reason || "") + (x.at ? " · " + x.at : ""))}</small></div>
+    <small>${esc((x.reason || "") + (x.at ? " · " + x.at : ""))}</small>${x.code ? `<div class="att-code row"><span>الرمز على هاتفه</span><b dir="ltr">${esc(x.code)}</b></div>` : ""}</div>
     <div class="att-btns"><button class="att-btn ok" data-dev="approve" data-devid="${esc(x.deviceId)}" data-emp="${esc(x.empId)}">موافقة</button><button class="att-btn bad" data-dev="reject" data-devid="${esc(x.deviceId)}" data-emp="${esc(x.empId)}">رفض</button></div></div>`).join("");
   const pendHtml = pend.map(({ r, kind, days }) => {
     let title, sub, btns;
@@ -1818,6 +1842,7 @@ function renderStaff(){
 // الخادم التجريبي — يحاكي كود جوجل شيت داخل المتصفح (للمعاينة فقط)
 // =====================================================================
 const Mock = (function(){
+  const mockCode = id => String([...String(id)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 10000, 7)).padStart(4, "0");
   if (!DEMO) return {};
   const S = ATT_STATUS;
   const db = {
@@ -1827,7 +1852,8 @@ const Mock = (function(){
     // هواتف وهمية: إسلام وأنس مسجّلان، وهاتف أنس الآخر يطلب التسجيل باسم حكيم
     devices: [{ deviceId: "demo-islam", empId: 1, name: "إسلام الجهاني", status: "معتمد", reason: "تسجيل أول مرة", at: "" },
               { deviceId: "demo-anas", empId: 3, name: "أنس الترهوني", status: "معتمد", reason: "تسجيل أول مرة", at: "" },
-              { deviceId: "demo-anas", empId: 2, name: "حكيم سحيم", status: "بانتظار الموافقة", reason: "تغيير من أنس الترهوني", at: todayStr() + " 10:41" }]
+              { deviceId: "demo-anas", empId: 2, name: "حكيم سحيم", status: "بانتظار الموافقة", reason: "تغيير من أنس الترهوني", at: todayStr() + " 10:41", ts: Date.now() },
+              { deviceId: "demo-new", empId: 2, name: "حكيم سحيم", status: "بانتظار الموافقة", reason: "تسجيل أول مرة", at: todayStr() + " 11:05", ts: Date.now() }]
   };
   let seq = 1;
   const nid = () => "d" + (seq++);
@@ -2078,14 +2104,16 @@ const Mock = (function(){
       const mine = db.devices.find(d => d.deviceId === req.deviceId && d.status === "معتمد");
       if (mine && String(mine.empId) === String(e.id)) return { status: "approved", status_data: Mock.emp_status(req) };
       const taken = db.devices.some(d => String(d.empId) === String(e.id) && d.status === "معتمد");
-      if (!mine && !taken) {
-        db.devices.push({ deviceId: req.deviceId, empId: e.id, name: e.name, status: "معتمد", reason: "تسجيل أول مرة", at: todayStr() + " " + nowHM() });
-        return { status: "approved", status_data: Mock.emp_status(req) };
-      }
-      if (!mine) throw new Error("هذا الاسم مسجّل على هاتف آخر. لا يمكن تسجيل هاتف جديد — راجع الإدارة.");
+      if (!mine && taken) throw new Error("هذا الاسم مسجّل على هاتف آخر. لا يمكن تسجيل هاتف جديد — راجع الإدارة.");
       db.devices.filter(d => d.deviceId === req.deviceId && d.status === "بانتظار الموافقة").forEach(d => d.status = "ملغى");
-      db.devices.push({ deviceId: req.deviceId, empId: e.id, name: e.name, status: "بانتظار الموافقة", reason: mine ? "تغيير من " + mine.name : "الاسم مسجّل على هاتف آخر", at: todayStr() + " " + nowHM() });
-      return { status: "pending", current: mine ? mine.name : "", requested: e.name };
+      db.devices.push({ deviceId: req.deviceId, empId: e.id, name: e.name, status: "بانتظار الموافقة", reason: mine ? "تغيير من " + mine.name : "تسجيل أول مرة", at: todayStr() + " " + nowHM(), ts: Date.now() });
+      return { status: "pending", current: mine ? mine.name : "", requested: e.name, code: mockCode(req.deviceId) };
+    },
+    emp_request_status: req => {
+      const d = db.devices.filter(x => x.deviceId === req.deviceId).pop();
+      if (!d) return { state: "none" };
+      if (d.status === "بانتظار الموافقة") return { state: "pending", requested: d.name, code: mockCode(d.deviceId) };
+      return { state: d.status === "معتمد" ? "approved" : d.status === "مرفوض" ? "rejected" : "none" };
     },
     admin_device_decide: req => {
       const d = db.devices.find(x => x.deviceId === req.deviceId && String(x.empId) === String(req.empId) && x.status === "بانتظار الموافقة");
@@ -2103,7 +2131,7 @@ const Mock = (function(){
                exits: monthExits(mk).map(xcopy), exitsPending: db.exits.filter(x => x.status === ATT_EXIT.PENDING || x.status === ATT_EXIT.OPEN).map(xcopy),
                deviceRequests: db.devices.filter(d => d.status === "بانتظار الموافقة").map(d => {
                  const cur = db.devices.find(x => x.deviceId === d.deviceId && x.status === "معتمد");
-                 return { deviceId: d.deviceId, empId: d.empId, name: d.name, current: cur ? cur.name : "", reason: d.reason, at: d.at }; }),
+                 return { deviceId: d.deviceId, empId: d.empId, name: d.name, current: cur ? cur.name : "", reason: d.reason, at: d.at, code: mockCode(d.deviceId) }; }),
                employees: db.employees.map(e => ({ id: e.id, name: e.name, hours: e.hours, active: e.active,
                  device: db.devices.some(d => String(d.empId) === String(e.id) && d.status === "معتمد") })) };
     },

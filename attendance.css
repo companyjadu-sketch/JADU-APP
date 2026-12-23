@@ -220,3 +220,10 @@
 .att-busy-t{font-size:16px;font-weight:700;color:var(--steel-900)}
 .att-busy-s{font-size:13px;line-height:1.6;color:var(--steel-500)}
 .att-busy .att-btns{justify-content:center;margin-top:4px}
+
+/* رمز طلب ربط الهاتف */
+.att-code{ text-align:center; background:var(--steel-200); border:1px solid var(--line); border-radius:12px; padding:12px; margin:10px 0; }
+.att-code span, .att-code small{ display:block; font-size:12px; color:var(--steel-500); }
+.att-code b{ display:block; font-size:36px; font-weight:700; letter-spacing:.2em; font-variant-numeric:tabular-nums; color:var(--steel-900); line-height:1.4; }
+.att-code.row{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 12px; }
+.att-code.row b{ font-size:26px; }
