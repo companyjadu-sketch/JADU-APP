@@ -191,7 +191,7 @@
     }
     return H;
   }
-  async function buildSingle(item){
+  async function buildSingle(item, fileName){
     const [img] = await Promise.all([itemPhoto(item), fontsReady()]);
     const W = 1080, c = document.createElement('canvas'), ctx = c.getContext('2d');
     c.width = W;
@@ -209,27 +209,29 @@
       ctx.fillStyle = RED; ctx.fillRect(0, 0, W, bar);
       drawStrip(ctx, item, W, bar, false);
     }
-    return toFile(c, `jadu-${String(item.number).replace(/[^\w-]/g, '_')}.jpg`);
+    return toFile(c, fileName || `jadu-${String(item.number).replace(/[^\w-]/g, '_')}.jpg`);
   }
 
   // ---------- الصورة المجمّعة: شبكة عمودين، كل خانة = صورة الصنف + بياناته ----------
+  // صنف واحد: نفس تصميم مشاركة الصنف المنفرد (بلا خانة فارغة). عدد فردي (3، 5…): الصنف الأخير يمتد على عرض الصف كله.
   async function buildCollage(items, fileName){
+    if(items.length === 1) return buildSingle(items[0], fileName);
     const [imgs] = await Promise.all([Promise.all(items.map(itemPhoto)), fontsReady()]);
     const W = 1080, COLS = 2, GAP = 2, CW = (W - GAP * (COLS - 1)) / COLS;
     const PAD = 28, BOX = CW - PAD * 2, TEXT_H = 196 + (items.some(subText) ? 32 : 0), CH = PAD + BOX + TEXT_H;
     const rows = Math.ceil(items.length / COLS);
-    const c = document.createElement('canvas'); c.width = W; c.height = rows * CH + (rows - 1) * GAP;
+    const oddLast = items.length % COLS === 1, CHW = PAD * 2 + BOX;      // الخانة الممتدة أقصر: لا نص تحت الصورة
+    const c = document.createElement('canvas'); c.width = W; c.height = (rows - 1) * (CH + GAP) + (oddLast ? CHW : CH);
     const ctx = c.getContext('2d');
     ctx.fillStyle = RULE; ctx.fillRect(0, 0, W, c.height);
-    if(items.length % COLS){                                      // خانة أخيرة فارغة عند العدد الفردي: بيضاء
-      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, (rows - 1) * (CH + GAP), CW, CH);
-    }
     items.forEach((item, i) => {
-      const col = i % COLS, row = Math.floor(i / COLS);
-      const x = W - (col + 1) * CW - col * GAP;                   // الترتيب من اليمين لليسار
+      const wide = oddLast && i === items.length - 1;              // الصنف الأخير المنفرد في صفه: يأخذ الصف كاملًا
+      const col = i % COLS, row = Math.floor(i / COLS), cw = wide ? W : CW;
+      const x = wide ? 0 : W - (col + 1) * CW - col * GAP;        // الترتيب من اليمين لليسار
       const y = row * (CH + GAP);
-      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(x, y, CW, CH);
-      const bx = x + PAD, by = y + PAD, img = imgs[i];
+      const ch = wide ? CHW : CH;
+      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(x, y, cw, ch);
+      const by = y + PAD, bx = wide ? x + cw - PAD - BOX : x + PAD, img = imgs[i];
       ctx.direction = 'rtl'; ctx.textBaseline = 'alphabetic';
       if(img){
         const r = Math.min(BOX / img.width, BOX / img.height), w = img.width * r, h = img.height * r;
@@ -239,25 +241,27 @@
         ctx.textAlign = 'center'; ctx.fillStyle = '#B5AE9F'; ctx.font = `500 30px ${FONT}`;
         ctx.fillText('بدون صورة', bx + BOX / 2, by + BOX / 2 + 10);
       }
-      const tx = x + CW - PAD, ty = by + BOX + 24;
+      // الخانة العادية: النص تحت الصورة. الخانة الممتدة: النص يسار الصورة
+      const tx = wide ? bx - PAD : x + cw - PAD, ty = wide ? by - 4 : by + BOX + 24;
+      const TW = wide ? tx - (x + PAD) : BOX, left = x + PAD;
       ctx.textAlign = 'right'; ctx.fillStyle = INK; ctx.font = `900 34px ${FONT}`;
-      const nameLines = wrapLines(ctx, item.name || '—', BOX, 2);
+      const nameLines = wrapLines(ctx, item.name || '—', TW, wide ? 4 : 2);
       nameLines.forEach((ln, k) => ctx.fillText(ln, tx, ty + 34 + k * 46));
       const sub = subText(item);
       if(sub){
         ctx.font = `500 24px ${FONT}`; ctx.fillStyle = MUTED; ctx.textAlign = 'right';
-        ctx.fillText(wrapLines(ctx, sub, BOX, 1)[0], tx, ty + 34 + (nameLines.length - 1) * 46 + 38);
+        ctx.fillText(wrapLines(ctx, sub, TW, 1)[0], tx, ty + 34 + (nameLines.length - 1) * 46 + 38);
       }
-      const base = y + CH - 30, label = 'رقم الصنف';
-      ctx.font = `500 22px ${FONT}`; ctx.fillStyle = MUTED; ctx.fillText(label, tx, base);
+      const base = wide ? by + BOX - 10 : y + CH - 30, label = 'رقم الصنف';
+      ctx.textAlign = 'right'; ctx.font = `500 22px ${FONT}`; ctx.fillStyle = MUTED; ctx.fillText(label, tx, base);
       const lw = ctx.measureText(label).width;
       ctx.font = `700 28px ${FONT}`; ctx.fillStyle = INK; ctx.fillText(String(item.number), tx - lw - 12, base);
       ctx.textAlign = 'left'; ctx.font = `900 38px ${FONT}`; ctx.fillStyle = RED;
       const ptxt = formatPrice(priceOf(item));
-      ctx.fillText(ptxt, x + PAD, base + 2);
+      ctx.fillText(ptxt, left, base + 2);
       if(isWholesale()){
         const pw = ctx.measureText(ptxt).width;
-        ctx.font = `700 22px ${FONT}`; ctx.fillStyle = MUTED; ctx.fillText('جملة', x + PAD + pw + 10, base + 1);
+        ctx.font = `700 22px ${FONT}`; ctx.fillStyle = MUTED; ctx.fillText('جملة', left + pw + 10, base + 1);
       }
     });
     return toFile(c, fileName);
@@ -337,6 +341,23 @@
       </div>
       <span class="sc-mode-h">يظهر هذا الاختيار للإدارة فقط. الموظفون يشاركون بسعر القطاعي دائمًا.</span>`;
   }
+  // مفتاح قطاعي/جملة في صفحة الصنف (فوق زر المشاركة) — للإدارة العامة فقط، والموظف لا يراه أبدًا
+  function renderSingleMode(){
+    const wrap = $('employeeShareImgRow'); if(!wrap) return;
+    let row = $('scSingleMode');
+    if(!row){
+      row = document.createElement('div'); row.id = 'scSingleMode'; row.className = 'sc-mode single';
+      wrap.before(row);
+      row.addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if(b) setMode(b.dataset.m); });
+    }
+    row.hidden = !(enabled() && currentViewerRole === 'admin');
+    if(row.hidden){ row.innerHTML = ''; return; }
+    const w = isWholesale(), noW = w && currentItem && !(currentItem.priceWholesale > 0);
+    row.innerHTML = `<div class="sc-seg" role="radiogroup" aria-label="السعر الظاهر في الصورة">
+        <button type="button" role="radio" data-m="retail" aria-checked="${!w}" class="${w ? '' : 'on'}">قطاعي</button>
+        <button type="button" role="radio" data-m="wholesale" aria-checked="${w}" class="${w ? 'on' : ''}">جملة</button>
+      </div>${noW ? '<span class="sc-mode-h">لا يوجد سعر جملة لهذا الصنف — سيظهر «—»</span>' : ''}`;
+  }
   function syncShareLabel(){
     const sp = $('shareImageBtn') && $('shareImageBtn').querySelector('span');
     if(sp) sp.textContent = (IS_MOBILE ? 'مشاركة كصورة' : 'تنزيل كصورة') + (isWholesale() ? ' (جملة)' : '');
@@ -346,7 +367,7 @@
     try { localStorage.setItem(MODE_KEY, priceMode); } catch(e){}
     prepared = null; single = null;
     setMsg($('shareCartMsg'), '');
-    renderCart(); syncShareLabel();
+    renderCart(); syncShareLabel(); renderSingleMode();
   }
 
   function renderCart(){
@@ -445,7 +466,7 @@
     const r = _afterDetail.apply(this, arguments);
     try {
       $('employeeShareImgRow').style.display = enabled() ? 'flex' : 'none';
-      syncShareLabel();
+      syncShareLabel(); renderSingleMode();
       setMsg($('shareImageMsg'), '');
       syncToggles();
       if(enabled()) prepareSingle(item).catch(() => {});     // تجهيز مسبق حتى تفتح المشاركة فورًا
