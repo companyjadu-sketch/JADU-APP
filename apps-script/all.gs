@@ -422,11 +422,18 @@ if (typeof module !== "undefined") module.exports = {
 
 var TZ = "Africa/Tripoli";
 var FIREBASE_API_KEY = "AIzaSyBQ1xn1HKghA63Q4Qb0Yo40weBBi84l8Gk";
-var ADMIN_EMAILS = ["abdofakroun20@gmail.com", "no3y.fakroun20@gmail.com", "islam.aljhani@gmail.com"];
+// بصمات SHA-256 لبريد الإدارة (بأحرف صغيرة) — الملف منشور للعموم فلا نكتب العناوين. نفس القائمة في app.js
+var ADMIN_HASHES = [
+  "fc1d5df03ded6831702570ab61e722136c0252379512675ce5fefc7cb7dc45d7",
+  "9769c15be5c32e2a93203dfe90a25a84793b8c2784ccb4343c663bb9151e01c4",
+  "be3cd3cfd223a482ee3a39aabd2fc87d271eb7c3e6f45c922876d1fc8cb52858"
+];
 var SH_EMP = "الموظفون", SH_RULES = "القواعد", SH_LOG = "سجل التعديلات", SH_DEV = "الأجهزة";
 // الأدوار: أدمن (يُحسب حضوره) / إدارة (لا يدخل في الحضور والغياب والخصومات ولا في أي تقرير) / موظف (يُحسب)
 var ROLE_ADMIN = "أدمن", ROLE_MGMT = "إدارة", ROLE_STAFF = "موظف";
-var ROLE_EDITORS = ["islam.aljhani@gmail.com"]; // وحده من يعدّل الأدوار (والتحقق هنا في الخادم وليس في الواجهة)
+var ROLE_EDITOR_HASHES = [
+  "be3cd3cfd223a482ee3a39aabd2fc87d271eb7c3e6f45c922876d1fc8cb52858"
+]; // وحده من يعدّل الأدوار (والتحقق هنا في الخادم وليس في الواجهة)
 function normRole_(v){ v = String(v || "").trim(); return (v === ROLE_ADMIN || v === ROLE_MGMT) ? v : ROLE_STAFF; }
 var DEV_OK = "معتمد", DEV_PENDING = "بانتظار الموافقة", DEV_REJECTED = "مرفوض", DEV_OLD = "ملغى", DEV_EXPIRED = "منتهي";
 var DEV_TTL_MS = 24 * 60 * 60 * 1000; // صلاحية طلب تسجيل الهاتف
@@ -463,7 +470,25 @@ var CLOSE_COLS = ["id","الموظف (المغلِق)","التاريخ","وقت 
 var CLOSE_KEYS = ["id","emp","date","time","note","status","reason","real","by","at","source","proxy","via"];
 var CLOSE_TEXT_KEYS = ["date","time","real","at"];
 // إسلام (يُحسب حضوره) يعتمد ويرفض أيضًا، لكن اعتماده نيابةً عن الإدارة يلزمه فيه تحديد من وافق ووسيلة الموافقة (التحقق في الخادم)
-var STAFF_EMAILS = ["islam.aljhani@gmail.com"];
+var STAFF_HASHES = [
+  "be3cd3cfd223a482ee3a39aabd2fc87d271eb7c3e6f45c922876d1fc8cb52858"
+];
+function emailHash_(email){
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(email).trim().toLowerCase(), Utilities.Charset.UTF_8)
+    .map(function(b){ return ((b & 255) + 256).toString(16).slice(1); }).join("");
+}
+function inHashes_(list, email){ return list.indexOf(emailHash_(email)) !== -1; }
+// عناوين الإشعارات تُحفظ في خصائص السكربت (خاصة) من دخول كل مدير، لا في الكود
+var ADMIN_MAIL_PROP = "ADMIN_MAIL";
+function adminMails_(){
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(ADMIN_MAIL_PROP) || "[]"); } catch (e) { return []; }
+}
+function rememberAdmin_(email){
+  var list = adminMails_();
+  if (list.indexOf(email) !== -1) return;
+  list.push(email);
+  PropertiesService.getScriptProperties().setProperty(ADMIN_MAIL_PROP, JSON.stringify(list));
+}
 var CLOSE_PROXY_NAMES = ["عبد الوهاب", "عبد المنعم"];
 var CLOSE_VIA = ["اتصال", "واتساب", "حضوري"];
 var SUMMARY_COL = COLS.length + 2; // ملخص الشهر يُكتب يسار الجدول بعمودين فاضيين
@@ -888,7 +913,7 @@ var API = {
     var devs = getDevices_();
     var recs = res.records.filter(function(r){ return !mgmt[r.emp]; });
     var summ = {}; Object.keys(res.summary || {}).forEach(function(k){ if (!mgmt[k]) summ[k] = res.summary[k]; });
-    return { month: mk, records: recs, summary: summ, rules: rules, canEditRoles: ROLE_EDITORS.indexOf(who) !== -1,
+    return { month: mk, records: recs, summary: summ, rules: rules, canEditRoles: inHashes_(ROLE_EDITOR_HASHES, who),
              exits: monthExits.map(exitPublic_),
              // الإغلاق المبكر: طلبات الشهر، والمعلّقة من كل الأشهر (الأقدم أولًا، وعليها علامة «متأخر» بعد نهاية يوم العمل التالي)
              closures: monthCl.map(function(c){ return closurePublic_(c, nowP.date, rules); }),
@@ -896,7 +921,7 @@ var API = {
                .sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; })
                .map(function(c){ return closurePublic_(c, nowP.date, rules); }),
              monthComplete: res.monthComplete, pendingClosures: res.pendingClosures,
-             canDecideClose: true, proxyApprover: STAFF_EMAILS.indexOf(who) !== -1,
+             canDecideClose: true, proxyApprover: inHashes_(STAFF_HASHES, who),
              // أذونات الخروج المعلّقة والمفتوحة من كل الأشهر (الإدخال اليدوي بلا حد زمني للخلف)
              exitsPending: allExits.filter(function(x){ return x.status === ATT_EXIT.PENDING || x.status === ATT_EXIT.OPEN; }).map(exitPublic_),
              employees: getEmployees_().map(function(x){
@@ -1039,7 +1064,7 @@ var API = {
   },
 
   // قرار الإدارة على إغلاق مبكر: approve | reject (الرفض يتطلب سببًا قصيرًا يظهر للموظف).
-  // كل حسابات الإدارة (ADMIN_EMAILS) تعتمد وترفض. إذا اعتمد حساب STAFF_EMAILS (إسلام) فعليه تحديد «وافق من الإدارة» و«الوسيلة»
+  // كل حسابات الإدارة (ADMIN_HASHES) تعتمد وترفض. إذا اعتمد حساب STAFF_HASHES (إسلام) فعليه تحديد «وافق من الإدارة» و«الوسيلة»
   // ويُحفظان ويظهر وسم «اعتُمد نيابةً عن الإدارة». رفضه بسبب قصير فقط. اعتماد عبد الوهاب/عبد المنعم لا يحتاج الحقلين.
   admin_close_decide: function(req){
     var who = authAdmin_(req), now = nowParts_(), rules = getRules_();
@@ -1050,7 +1075,7 @@ var API = {
     var reason = String(req.reason || "").trim().slice(0, 200);
     if (!ok && !reason) throw new Error("اكتب سبب الرفض — يظهر للموظف");
     var proxy = "", via = "";
-    if (ok && STAFF_EMAILS.indexOf(who) !== -1) {
+    if (ok && inHashes_(STAFF_HASHES, who)) {
       proxy = String(req.proxy || "").trim(); via = String(req.via || "").trim();
       if (CLOSE_PROXY_NAMES.indexOf(proxy) === -1) throw new Error("حدّد من وافق من الإدارة (" + CLOSE_PROXY_NAMES.join(" / ") + ")");
       if (CLOSE_VIA.indexOf(via) === -1) throw new Error("حدّد وسيلة الموافقة (" + CLOSE_VIA.join(" / ") + ")");
@@ -1181,7 +1206,7 @@ var API = {
   admin_employees_save: function(req){
     var who = authAdmin_(req);
     var list = req.employees || [], sh = sheet_(SH_EMP), cur = getEmployees_();
-    var canRoles = ROLE_EDITORS.indexOf(who) !== -1;
+    var canRoles = inHashes_(ROLE_EDITOR_HASHES, who);
     // تحقق مسبق من كل التغييرات في الدور قبل أي كتابة، حتى لا يُحفظ نصف الطلب
     list.forEach(function(e){
       if (e.role === undefined || e.role === null || e.role === "") return;
@@ -1259,7 +1284,8 @@ function authAdmin_(req){
     if (!email) throw new Error("انتهت جلسة الإدارة — سجّل دخولك من جديد");
     cache.put(ck, email, 300);
   }
-  if (ADMIN_EMAILS.indexOf(email) === -1) throw new Error("هذا الحساب غير مسموح له");
+  if (!inHashes_(ADMIN_HASHES, email)) throw new Error("هذا الحساب غير مسموح له");
+  try { rememberAdmin_(email); } catch (e) {}
   return email;
 }
 
@@ -1620,7 +1646,7 @@ function hash4_(s){
 }
 function notifyAdmins_(who, subject, body){
   try {
-    var to = ADMIN_EMAILS.filter(function(e){ return e !== who; }).join(",");
+    var to = adminMails_().filter(function(e){ return e !== who && inHashes_(ADMIN_HASHES, e); }).join(",");
     if (to) MailApp.sendEmail(to, "جادو — " + subject, who + " قام بالتعديلات التالية:\n\n" + body + "\n\nالتفاصيل في سجل التعديلات بالموقع.");
   } catch (e) { /* لو ما فيه صلاحية إرسال بريد، نكتفي بالسجل */ }
 }
@@ -1768,7 +1794,7 @@ function migrateRoles(){
 // رفع صور الأصناف — يُضاف إلى all.gs بعد server.gs (انظر build-all.js)
 // ---------------------------------------------------------------------
 // • الهوية تُتحقق هنا في الخادم وليس في الصفحة فقط:
-//     - إدارة عامة: توكن Firebase صالح + إيميل ضمن ADMIN_EMAILS
+//     - إدارة عامة: توكن Firebase صالح + إيميل ضمن ADMIN_HASHES
 //     - موظف: هاتف معتمد في ورقة «الأجهزة» (نظام الحضور) والموظف غير موقوف
 //       (القائمة تُقرأ من الشيت، فأي موظف يُضاف لاحقًا يعمل تلقائيًا)
 //     - أي هاتف آخر: مرفوض
@@ -1988,6 +2014,7 @@ function itemImageRaw_(src, itemNo){
 // links = [{ from, to }]: ربط صنف بصورة صنف آخر موجودة (بلا ملف جديد) — في نفس الـ commit
 function publishImages_(entries, who, links){
   links = links || [];
+  who = String(who).replace(/[^\s()]+@[^\s()]+/g, "الإدارة"); // رسالة الحفظ عامة: بلا بريد
   // الصنف الذي تظهر له صورتان في الدفعة: آخر واحدة تفوز؛ والصورة التي خسرت كل أصنافها تُحذف
   var owner = {};
   entries.forEach(function(e, i){ e.itemNos.forEach(function(n){ owner[n] = i; }); });

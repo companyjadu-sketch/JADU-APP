@@ -65,7 +65,7 @@ async function call(action, data, opts){
   if (isWriteAction(action)) data.rid = (opts && opts.rid) || newRid();
   if (action.indexOf("admin_") === 0) {
     const u = (typeof auth !== "undefined" && auth) ? auth.currentUser : null;
-    if (DEMO) data.adminEmail = (u && u.email) || "islam.aljhani@gmail.com";
+    if (DEMO) data.adminEmail = (u && u.email) || "admin1@example.com";
     else {
       if (!u) throw new Error("لازم تسجيل دخول الإدارة");
       data.idToken = await u.getIdToken();
@@ -1917,14 +1917,14 @@ const Mock = (function(){
       const a = worked("أنس الترهوني")[1], h = worked("حكيم سحيم").slice(-1)[0];
       if (a) db.exits.push({ id: nid(), emp: a.emp, date: a.date, out: attFromMin(attToMin(a.inTime) + 120), back: attFromMin(attToMin(a.inTime) + 165), dur: 45,
         note: "مراجعة طبية", status: ATT_EXIT.OK, real: "خروج " + a.date + " " + attFromMin(attToMin(a.inTime) + 120) + " | رجوع " + a.date + " " + attFromMin(attToMin(a.inTime) + 166),
-        by: "abdofakroun20@gmail.com", at: a.date + " 19:10", source: "حي" });
+        by: "admin2@example.com", at: a.date + " 19:10", source: "حي" });
       if (h) db.exits.push({ id: nid(), emp: h.emp, date: h.date, out: attFromMin(attToMin(h.inTime) + 180), back: attFromMin(attToMin(h.inTime) + 240), dur: 60,
         note: "استلام أوراق من البنك", status: ATT_EXIT.PENDING, real: "طلب " + t + " 09:12", by: "", at: "", source: "يدوي" }); }
     const ago = h => { const d = new Date(Date.now() - h * 3600000); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()); };
-    db.log.push({ at: ago(120), by: "abdofakroun20@gmail.com", type: "تعديل قاعدة", old: "خصم الفئة الثالثة (يوم): 1", val: "0.5", note: "حسب اللائحة الجديدة" });
-    db.log.push({ at: ago(70), by: "no3y.fakroun20@gmail.com", type: "غياب بعذر", old: "أنس الترهوني — حضور — (غائب بدون عذر)", val: "غائب بعذر", note: "" });
-    db.log.push({ at: ago(26), by: "abdofakroun20@gmail.com", type: "منح نقاط بقاء", old: "إسلام الجهاني", val: "النقاط: 1 ← 2", note: "" });
-    db.log.push({ at: ago(3), by: "no3y.fakroun20@gmail.com", type: "تعديل قاعدة", old: "النطاق المسموح (متر): 80", val: "100", note: "دقة GPS داخل المحل" });
+    db.log.push({ at: ago(120), by: "admin2@example.com", type: "تعديل قاعدة", old: "خصم الفئة الثالثة (يوم): 1", val: "0.5", note: "حسب اللائحة الجديدة" });
+    db.log.push({ at: ago(70), by: "admin3@example.com", type: "غياب بعذر", old: "أنس الترهوني — حضور — (غائب بدون عذر)", val: "غائب بعذر", note: "" });
+    db.log.push({ at: ago(26), by: "admin2@example.com", type: "منح نقاط بقاء", old: "إسلام الجهاني", val: "النقاط: 1 ← 2", note: "" });
+    db.log.push({ at: ago(3), by: "admin3@example.com", type: "تعديل قاعدة", old: "النطاق المسموح (متر): 80", val: "100", note: "دقة GPS داخل المحل" });
   })();
 
   const emp = req => {

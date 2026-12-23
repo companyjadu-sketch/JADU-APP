@@ -144,13 +144,43 @@ function whenAuthStateKnown_(fn){
 let firebaseReady = false;
 
 // الإيميلات المسموح لها بدخول الإدارة العامة (نفس القائمة لازم تكون بقواعد Firestore)
-const ADMIN_EMAILS = [
-  "abdofakroun20@gmail.com",
-  "no3y.fakroun20@gmail.com",
-  "islam.aljhani@gmail.com"
+// لا نكتب العناوين نفسها في الكود العام: بصمة SHA-256 لكل بريد (بأحرف صغيرة). لإضافة مدير: احسب بصمة بريده وأضفها هنا وفي server.gs
+const ADMIN_HASHES = [
+  "fc1d5df03ded6831702570ab61e722136c0252379512675ce5fefc7cb7dc45d7",
+  "9769c15be5c32e2a93203dfe90a25a84793b8c2784ccb4343c663bb9151e01c4",
+  "be3cd3cfd223a482ee3a39aabd2fc87d271eb7c3e6f45c922876d1fc8cb52858"
 ];
+// SHA-256 متزامنة صغيرة (crypto.subtle غير متزامنة، والتحقق من الإدارة يُستعمل في أماكن متزامنة)
+function sha256_(text){
+  const K = [], H = [];
+  for(let n = 2, c = 0; c < 64; n++){
+    let prime = true; for(let d = 2; d * d <= n; d++) if(n % d === 0){ prime = false; break; }
+    if(!prime) continue;
+    if(c < 8) H[c] = (Math.pow(n, 1/2) * 4294967296) >>> 0;
+    K[c++] = (Math.pow(n, 1/3) * 4294967296) >>> 0;
+  }
+  const bytes = Array.from(new TextEncoder().encode(text)), bits = bytes.length * 8;
+  bytes.push(0x80); while(bytes.length % 64 !== 56) bytes.push(0);
+  for(let i = 7; i >= 0; i--) bytes.push(Math.floor(bits / Math.pow(2, i * 8)) & 255);
+  const rot = (x, n) => (x >>> n) | (x << (32 - n));
+  for(let off = 0; off < bytes.length; off += 64){
+    const w = [];
+    for(let i = 0; i < 64; i++){
+      w[i] = i < 16 ? ((bytes[off+4*i] << 24) | (bytes[off+4*i+1] << 16) | (bytes[off+4*i+2] << 8) | bytes[off+4*i+3]) >>> 0
+        : (w[i-16] + (rot(w[i-15],7) ^ rot(w[i-15],18) ^ (w[i-15] >>> 3)) + w[i-7] + (rot(w[i-2],17) ^ rot(w[i-2],19) ^ (w[i-2] >>> 10))) >>> 0;
+    }
+    let [p,q,r,s,e,f,g,h] = H;
+    for(let i = 0; i < 64; i++){
+      const t1 = (h + (rot(e,6) ^ rot(e,11) ^ rot(e,25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+      const t2 = ((rot(p,2) ^ rot(p,13) ^ rot(p,22)) + ((p & q) ^ (p & r) ^ (q & r))) >>> 0;
+      h = g; g = f; f = e; e = (s + t1) >>> 0; s = r; r = q; q = p; p = (t1 + t2) >>> 0;
+    }
+    [p,q,r,s,e,f,g,h].forEach((v, i) => { H[i] = (H[i] + v) >>> 0; });
+  }
+  return H.map(v => v.toString(16).padStart(8, '0')).join('');
+}
 function isAdminEmail(email){
-  return !!email && ADMIN_EMAILS.includes(String(email).trim().toLowerCase());
+  return !!email && ADMIN_HASHES.includes(sha256_(String(email).trim().toLowerCase()));
 }
 
 // حسابا الموظفين (حكيم وأنس) في Firebase Auth — نفس قائمة isStaff() في firestore.rules.
@@ -1193,7 +1223,7 @@ async function handlePhotoFile(item, file){
     // (الرابط المباشر ?item= أو استرجاع الشاشة بعد التحديث)، ولا تدخل صورته سلة الموظفين أبدًا
     if(isAdminAccount_()){
       const u = auth.currentUser;
-      await publishPhoto_(n, item.name, full, thumb, u.email || 'الإدارة');
+      await publishPhoto_(n, item.name, full, thumb, 'الإدارة');
       renderResults(); openItemDetail(n);
       setPhotoMsg_('✓ تم نشر الصورة', 'ok');
     } else {
@@ -1368,7 +1398,7 @@ async function renderPhotoEvents(){
     const finish = async (bt, approveIds, card) => {
       const m = card.querySelector('.msg'); m.innerHTML = '<span class="spinner"></span> جارِ الحفظ…'; m.className = 'msg';
       try {
-        const u = auth && auth.currentUser; const by = 'موظف (اعتمدها ' + ((u && u.email) || 'الإدارة') + ')';
+        const by = 'موظف (اعتمدتها الإدارة)';
         for(const it of bt._items){
           if(approveIds.includes(it.id)) await publishPhoto_(it.num, it.name, it.full, it.thumb, by);
           await db.collection('photo_pending').doc(it.id).delete();
@@ -2182,6 +2212,22 @@ async function makeNativeDetector_(){
 }
 
 // keepMode: «مسح مرة أخرى» يبقي الوضع الحالي، وزر المسح يبدأ دائمًا بوضع QR
+// قارئ الباركود (336 ك.ب) يُحمَّل عند أول فتح للكاميرا فقط. ‎?sri=1‎ حتى لا تُستعمل نسخة قديمة مخزنة بلا CORS
+const ZXING_SRC = 'https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js?sri=1';
+const ZXING_SRI = 'sha384-DOP3OlIzNeWpufSZMxZihUYSqCAZFirsVmSAVg8ItvU9ac1FcQF6ZHjQ9CbCznNS';
+let zxingLoading = null;
+function loadZXing_(){
+  if(typeof ZXing !== 'undefined') return Promise.resolve();
+  if(!zxingLoading) zxingLoading = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = ZXING_SRC; s.integrity = ZXING_SRI; s.crossOrigin = 'anonymous';
+    s.onload = resolve;
+    s.onerror = () => { zxingLoading = null; s.remove(); reject(new Error('zxing')); };
+    document.head.appendChild(s);
+  });
+  return zxingLoading;
+}
+
 async function openCamera(keepMode){
   if(keepMode !== true) camMode1D = false;
   zxingReader = null;
@@ -2200,8 +2246,12 @@ async function openCamera(keepMode){
     }
   };
   if(typeof ZXing === 'undefined'){
-    camHint.textContent = "تعذّر تحميل قارئ الباركود — تحقق من الإنترنت وأعد فتح الصفحة";
-    return;
+    const hint = camHint.textContent;
+    camHint.textContent = "جارِ تحميل قارئ الباركود…";
+    try { await loadZXing_(); }
+    catch(e){ camHint.textContent = "تعذّر تحميل قارئ الباركود — تحقق من الإنترنت ثم أغلق الكاميرا وافتحها"; return; }
+    if(!camOverlay.classList.contains('open')) return;
+    camHint.textContent = hint;
   }
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
     camHint.textContent = "هذا المتصفح لا يسمح بالكاميرا هنا — افتح الموقع من رابطه https في Chrome أو Safari";
@@ -2465,37 +2515,10 @@ if ('serviceWorker' in navigator) {
 // - غير ذلك: شاشة الزبون على الصنف
 // - بعد الفتح يُنظَّف الرابط بـ history.replaceState فلا يعيد التحديث فتحه
 // =====================================================================
-// تشخيص الرابط المباشر: كل خطوة تُسجَّل في sessionStorage (تبقى عبر التحويلات بين index و staff)
-// ?debug=1 يعرض لوحة بالخطوات على الشاشة، ويمرّر debug=1 مع كل تحويل. بدونه يبقى التسجيل صامتًا.
-const DL_DEBUG = LINK_PARAMS.get('debug') === '1';
-const DL_TRACE_KEY = 'jadu_dl_trace';
-function dlTrace(){
-  try { return JSON.parse(sessionStorage.getItem(DL_TRACE_KEY) || '[]'); } catch(e){ return []; }
-}
-function dlLog(step, data){
-  try {
-    const arr = dlTrace();
-    arr.push({ t: new Date().toISOString().slice(11, 19), page: IS_CUSTOMER_PAGE ? 'index' : 'staff', step, data: data == null ? '' : String(data).slice(0, 300) });
-    sessionStorage.setItem(DL_TRACE_KEY, JSON.stringify(arr.slice(-80)));
-  } catch(e){}
-  if(DL_DEBUG) dlRenderPanel();
-}
-function dlRenderPanel(){
-  let p = document.getElementById('dlDebugPanel');
-  if(!p){
-    p = document.createElement('div'); p.id = 'dlDebugPanel';
-    p.setAttribute('dir', 'ltr');
-    p.style.cssText = 'position:fixed;left:0;right:0;bottom:0;max-height:45vh;overflow:auto;background:#111;color:#9f9;font:11px/1.4 monospace;padding:6px 8px;z-index:99999;white-space:pre-wrap;word-break:break-all;opacity:.95';
-    document.body.appendChild(p);
-  }
-  p.textContent = 'DEEPLINK TRACE (debug=1)\n' + dlTrace().map(e => e.t + ' [' + e.page + '] ' + e.step + (e.data ? ' :: ' + e.data : '')).join('\n');
-}
-// الرابط الجديد (بدون from) يبدأ سجلًا نظيفًا
-if(DEEP_LINK_ITEM && !LINK_PARAMS.get('from')){ try { sessionStorage.removeItem(DL_TRACE_KEY); } catch(e){} }
-// وسم التحويلات: يحمل item و debug معه، ويعرف الصفحة التي حوّلت منها
+function dlLog(){} // مواضع التتبع القديمة (أزيلت لوحة التشخيص)
+// وسم التحويلات: يحمل item معه، ويعرف الصفحة التي حوّلت منها
 function dlHref(page, extra){
   let h = page + '?item=' + encodeURIComponent(DEEP_LINK_ITEM) + '&from=' + (IS_CUSTOMER_PAGE ? 'index' : 'staff');
-  if(DL_DEBUG) h += '&debug=1';
   return h + (extra || '');
 }
 
@@ -2525,7 +2548,6 @@ function dlHref(page, extra){
     try {
       const u = new URL(location.href);
       u.searchParams.delete('item'); u.searchParams.delete('as'); u.searchParams.delete('from');
-      if(!DL_DEBUG) u.searchParams.delete('debug'); // debug يبقى ظاهرًا مع التشخيص فقط
       history.replaceState(history.state, '', u.pathname + u.search + u.hash);
     } catch(e){}
   }
@@ -2694,4 +2716,10 @@ function dlHref(page, extra){
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Date.now() - lastCheck > CHECK_EVERY_MS) checkVersion_();
   });
+})();
+
+// «آخر تحديث للموقع» = تاريخ نشر الصفحة كما يرسله الخادم، بدل تاريخ مكتوب يدويًا
+(function(){
+  const el = document.getElementById('siteDate'), d = new Date(document.lastModified);
+  if(el && !isNaN(d)) el.textContent = 'آخر تحديث للموقع: ' + d.toLocaleDateString('ar-LY', { day:'numeric', month:'long', year:'numeric' });
 })();

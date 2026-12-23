@@ -24,22 +24,21 @@
 <!-- ============================================================
      Firebase (قاعدة بيانات مجانية لمزامنة الرموز السرية بين الأجهزة)
      ============================================================ -->
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js?sri=1" integrity="sha384-AQ3POAMqIhwS81FrUH95ekxqBZHeP5tG2JfEL3+7GuTtfRLWnrRh32UxwzM+//A9" crossorigin="anonymous"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js?sri=1" integrity="sha384-qn4Jh88HhJA8dplNQyGjOh9OGI4izVhrfj/qIFgaKcdgOE06pXqIKGlsCILZcLAC" crossorigin="anonymous"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js?sri=1" integrity="sha384-TnlRYaR4JYz/lpaGuaiU61PjNberSA4vjLjtF+oRC/IkohkJqnWxw5EmDSOt1vA1" crossorigin="anonymous"></script>
 
 <!-- ============================================================
      بحث الأصناف: قراءة الشيت + مسح الكيو آر كود
      ============================================================ -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
-<script src="item-images.js"></script>
-<script src="https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js?sri=1" integrity="sha384-D/t0ZMqQW31H3az8ktEiNb39wyKnS82iFY52QPACM+IjKW3jDUhyIgh2PApRqJZs" crossorigin="anonymous"></script>
+<script defer src="item-images.js"></script>
 
-<link rel="stylesheet" href="app.css?v=20261224c">
-<link rel="stylesheet" href="attendance.css?v=20261224c">
-<link rel="stylesheet" href="share-cart.css?v=20261224c">
-<link rel="stylesheet" href="photo-upload.css?v=20261224c">
-<link rel="stylesheet" href="qr-tool.css?v=20261224c">
+<link rel="stylesheet" href="app.css?v=20261224d">
+<link rel="stylesheet" href="attendance.css?v=20261224d">
+<link rel="stylesheet" href="share-cart.css?v=20261224d">
+<link rel="stylesheet" href="photo-upload.css?v=20261224d">
+<link rel="stylesheet" href="qr-tool.css?v=20261224d">
 </head>
 <body data-page="staff">
 
@@ -69,7 +68,7 @@
         <svg class="role-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
       </button>
     </div>
-    <footer>© شركة جادو — لإستيراد معدات المطاعم والمقاهي<br><span style="opacity:.6; font-size:12px;">آخر تحديث: 1 أكتوبر 2026</span></footer>
+    <footer>© شركة جادو — لإستيراد معدات المطاعم والمقاهي<br><span id="siteDate" style="opacity:.6; font-size:12px;"></span></footer>
   </div>
 
   <!-- ============ واجهة الموظف — بحث الأصناف ============ -->
@@ -519,13 +518,13 @@
     <button type="button" class="lb-btn" id="lbIn" aria-label="تكبير">+</button>
   </div>
 </div>
-<script src="app.js?v=20261224c"></script>
-<script src="share-cart.js?v=20261224c"></script>
-<script src="attendance-core.js?v=20261223b"></script>
-<script src="attendance.js?v=20261224c"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="photo-upload.js?v=20261224c"></script>
-<script src="qr-tool.js?v=20261224c"></script>
+<script defer src="app.js?v=20261224d"></script>
+<script defer src="share-cart.js?v=20261224d"></script>
+<script defer src="attendance-core.js?v=20261223b"></script>
+<script defer src="attendance.js?v=20261224d"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js?sri=1" integrity="sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1" crossorigin="anonymous"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js?sri=1" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
+<script defer src="photo-upload.js?v=20261224d"></script>
+<script defer src="qr-tool.js?v=20261224d"></script>
 </body>
 </html>

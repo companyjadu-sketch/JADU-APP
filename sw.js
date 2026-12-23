@@ -3,7 +3,7 @@
 // مباشرة من كود الصفحة نفسها (مع نسخة احتياطية محليًا عبر localStorage)،
 // هذا الملف مسؤول فقط عن تخزين "هيكل" التطبيق (الصفحة، الصور، المكتبات) عشان يفتح بدون إنترنت.
 
-const CACHE_NAME = 'jadu-app-v36';
+const CACHE_NAME = 'jadu-app-v37';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -28,10 +28,16 @@ const CORE_ASSETS = [
   './jadu-intro-poster.jpg'
 ];
 
+const ZXING_URL = 'https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js?sri=1';
+
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(CORE_ASSETS))
+      .then(cache => {
+        // قارئ الباركود يُخزَّن في الخلفية ليعمل دون إنترنت، وفشله لا يوقف التثبيت
+        cache.add(ZXING_URL).catch(() => {});
+        return cache.addAll(CORE_ASSETS);
+      })
       .catch(err => console.warn('تعذّر تخزين بعض ملفات التطبيق الأساسية', err))
   );
   self.skipWaiting();
@@ -84,6 +90,8 @@ self.addEventListener('fetch', event => {
   // باقي الملفات (صور، خطوط، مكتبات JS الخارجية): كاش أول لسرعة فورية، وتحديث بالخلفية
   event.respondWith(
     caches.match(req).then(cached => {
+      // نسخة «معتمة» مخزنة لا تصلح لطلب CORS (المكتبات ذات البصمة)
+      if (cached && cached.type === 'opaque' && req.mode !== 'no-cors') cached = undefined;
       const networkFetch = fetch(req)
         .then(res => {
           if (res && (res.ok || res.type === 'opaque')) {
