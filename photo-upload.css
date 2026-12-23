@@ -1,11 +1,11 @@
 /* ===== رفع صور الأصناف + الموافقات (photo-upload.js) ===== */
 
 /* الزر العلوي + الجرس */
-.pu-top{ position:fixed; top:8px; left:0; right:0; z-index:20; display:flex; justify-content:center; pointer-events:none; }
+.pu-top{ display:flex; margin-bottom:12px; }
 .pu-top[hidden]{ display:none; }
-.pu-top-in{ width:100%; max-width:420px; padding:0 14px; display:flex; justify-content:flex-end; gap:8px; }
+.pu-top-in{ width:100%; display:flex; justify-content:flex-end; gap:8px; }
 .pu-open, .pu-bell{
-  pointer-events:auto; height:34px; border-radius:999px; border:1.5px solid var(--line);
+  height:34px; border-radius:999px; border:1.5px solid var(--line);
   background:var(--surface); color:var(--steel-900); font:700 12.5px 'Tajawal',sans-serif; cursor:pointer;
   display:inline-flex; align-items:center; justify-content:center; gap:6px; position:relative;
   box-shadow:0 2px 10px rgba(0,0,0,.35);

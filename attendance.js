@@ -2120,6 +2120,8 @@ const Mock = (function(){
       if (!d) throw new Error("الطلب غير موجود أو تمت معالجته");
       const cur = db.devices.find(x => x.deviceId === d.deviceId && x.status === "معتمد");
       if (req.decision === "approve") {
+        if (db.devices.some(x => String(x.empId) === String(d.empId) && x.status === "معتمد" && x.deviceId !== d.deviceId))
+          throw new Error("هذا الاسم مربوط بهاتف آخر — ألغِ ربطه من «الموظفون» ثم يعيد الموظف طلبه");
         db.devices.filter(x => x.deviceId === d.deviceId && x.status === "معتمد").forEach(x => x.status = "ملغى");
         d.status = "معتمد"; log(req.adminEmail, "موافقة على تغيير اسم الهاتف", cur ? cur.name : "هاتف جديد", d.name, d.reason);
       } else { d.status = "مرفوض"; log(req.adminEmail, "رفض تغيير اسم الهاتف", cur ? cur.name : "هاتف جديد", d.name + " (مرفوض)", d.reason); }

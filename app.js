@@ -985,10 +985,17 @@ function searchItems(){
   return list;
 }
 
+// القائمة تُعرض على دفعات. البحث والتصنيف يعملان على كل الأصناف، والدفعة للعرض فقط
+const RESULTS_PAGE = 60;
+let resultsLimit = RESULTS_PAGE;
+let resultsKey = '';
 function renderResults(){
   const wrap = document.getElementById('employeeResults');
   const countEl = document.getElementById('employeeItemCount');
   const list = searchItems();
+  // بحث أو تصنيف جديد يبدأ من أول دفعة؛ تحديث البيانات الدوري لا يطوي ما فُتح
+  const key = JSON.stringify([activeCategoryValues, document.getElementById('employeeSearchInput').value.trim().toLowerCase()]);
+  if(key !== resultsKey){ resultsKey = key; resultsLimit = RESULTS_PAGE; }
   countEl.innerHTML = ITEMS.length ? `${list.length} من ${ITEMS.length} صنف` : `<span class="spinner"></span> جارِ تحميل بيانات الأصناف…`;
 
   if(!ITEMS.length){ wrap.innerHTML = ""; return; }
@@ -997,7 +1004,7 @@ function renderResults(){
     return;
   }
   const showQty = currentViewerRole !== "customer";
-  wrap.innerHTML = list.slice(0, 60).map(it => {
+  wrap.innerHTML = list.slice(0, resultsLimit).map(it => {
     const subParts = [it.company, it.country, it.color].filter(Boolean).map(escapeHtml);
     const inStock = it.totalQty > 0;
     return `
@@ -1025,6 +1032,11 @@ function renderResults(){
   wrap.querySelectorAll('.item-row').forEach(row=>{
     row.addEventListener('click', ()=> openItemDetail(row.dataset.num));
   });
+  const left = list.length - resultsLimit;
+  if(left > 0){
+    wrap.insertAdjacentHTML('beforeend', `<button type="button" class="more-btn">المزيد (بقي ${left} صنف)</button>`);
+    wrap.querySelector('.more-btn').addEventListener('click', () => { resultsLimit += RESULTS_PAGE; renderResults(); });
+  }
 }
 
 // تأخير بسيط (debounce) قبل تشغيل البحث، لتخفيف الحمل أثناء الكتابة السريعة
