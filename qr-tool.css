@@ -17,7 +17,7 @@
 .qrf-block{ margin-bottom:12px; }
 .qrf-block:last-child{ margin-bottom:0; }
 .qrf-title{ display:block; font-size:13px; font-weight:700; margin-bottom:6px; }
-.qrf-sub{ font-size:11.5px; color:var(--steel-500, #9A9484); font-weight:400; }
+.qrf-sub{ font-size:12px; color:var(--steel-500, #9A9484); font-weight:400; }
 .qrf-input{ width:100%; padding:9px 11px; border-radius:10px; border:1px solid var(--line, #322F2A); background:var(--bg, #0F0E0D); color:inherit; font:inherit; font-size:14px; }
 .qrf-input:focus{ outline:none; border-color:var(--amber, #E10A1E); }
 .qrf-types{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; max-height:170px; overflow:auto; }
@@ -66,12 +66,12 @@
 /* اسم الصنف يلتف لسطرين كحد أقصى ثم يُقصّ بنقاط؛ والشركة · بلد الصنع · اللون سطر رمادي بالمنطق نفسه */
 .qrf-hit .qrf-text, .qrf-hit .qrf-meta{ display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; white-space:normal; overflow-wrap:anywhere; }
 .qrf-hit .qrf-text{ line-height:1.35; }
-.qrf-hit .qrf-type{ display:block; font-size:11px; color:var(--steel-500, #9A9484); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.qrf-hit .qrf-meta{ font-size:11px; line-height:1.35; color:var(--steel-500, #9A9484); }
+.qrf-hit .qrf-type{ display:block; font-size:12px; color:var(--steel-500, #9A9484); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.qrf-hit .qrf-meta{ font-size:12px; line-height:1.35; color:var(--steel-500, #9A9484); }
 .qrf-add, .qrf-add-all{ padding:6px 12px; border-radius:9px; border:0; background:var(--amber, #E10A1E); color:#fff; font:inherit; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
 .qrf-add:disabled{ background:transparent; border:1px solid var(--line, #322F2A); color:var(--steel-500, #9A9484); cursor:default; }
 .qrf-add-all:disabled{ opacity:.45; cursor:default; }
-.qrf-row .qrf-tag{ display:inline-block; margin-inline-end:6px; padding:0 6px; border-radius:6px; font-size:10.5px; border:1px solid var(--amber, #E10A1E); color:var(--steel-900, #F4F1EA); vertical-align:1px; }
+.qrf-row .qrf-tag{ display:inline-block; margin-inline-end:6px; padding:0 6px; border-radius:6px; font-size:12px; border:1px solid var(--amber, #E10A1E); color:var(--steel-900, #F4F1EA); vertical-align:1px; }
 
 /* طباعة: ملصق 58×38 مم لكل صفحة، بهوامش صفر، وكسر صفحة بعد كل ملصق */
 #qrPrintArea{ display:none; }

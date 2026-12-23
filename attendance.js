@@ -1811,7 +1811,7 @@ function renderStaff(){
   const body = $("#attStaffBody");
   if (!ADM) { body.innerHTML = '<div class="att-empty">افتح الحضور والانصراف أولًا</div>'; return; }
   const def = attMergeRules(ADM.rules).shift_hours;
-  const row = e => `<div class="att-emp-row" data-id="${esc(e.id || "")}"><input type="text" class="nm" value="${esc(e.name || "")}" placeholder="اسم الموظف">
+  const row = e => `<div class="att-emp-row" data-id="${esc(e.id || "")}"><input type="text" class="nm" value="${esc(e.name || "")}" placeholder="اسم الموظف" aria-label="اسم الموظف">
     <input type="number" class="hr" min="1" max="16" step="0.5" value="${esc(e.hours || "")}" placeholder="${def}" aria-label="ساعات العمل اليومية">
     <label><input type="checkbox" class="ac" ${e.active !== false ? "checked" : ""}>نشط</label>
     <select class="rl" aria-label="الدور" ${ADM.canEditRoles ? "" : "disabled"}>${["أدمن", "إدارة", "موظف"].map(r => `<option value="${r}" ${(e.role || "موظف") === r ? "selected" : ""}>${r}</option>`).join("")}</select>
