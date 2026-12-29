@@ -238,6 +238,8 @@ function initFirebase(){
         if (act && act.id === 'view-employee' && currentViewerRole === 'employee') showView('gate');
       }
       updateStaffRow();
+      // الكميات الحقيقية للموظف والإدارة فقط
+      if (isAdmin || isStaffUser(user)) loadStock(); else clearStock_();
       // ليس أدمن (خرج، أو حساب موظف): لو كان داخل شاشات الإدارة نرجعه للرئيسية، وننظّف البيانات الحساسة
       if (!isAdmin) {
         const active = document.querySelector('.view.active');
@@ -758,6 +760,12 @@ const GROUPED_CATS = new Set(CATEGORY_GROUPS.flatMap(g => g.values || []));
 CATEGORY_GROUPS.push({ label: "أخرى", other: true, values: { includes: c => !GROUPED_CATS.has(c) }, icon: CAT_ICONS.other });
 let activeCategoryValues = null; // null = بدون فلترة (الكل)
 
+// المخازن التي لا تُحسب ضمن «متوفر»
+const NOT_COUNTED_STORES = ['زواوة'];
+function sumAvailable_(branches){
+  return Object.keys(branches).reduce((t, k) => NOT_COUNTED_STORES.includes(k) ? t : t + branches[k], 0);
+}
+
 function mapRow(r){
   const number = (r['رقم الصنف'] || '').toString().trim();
   const name = (r['اسم الصنف'] || '').toString().trim();
@@ -780,12 +788,12 @@ function mapRow(r){
       branches[k.slice(QTY_PREFIX.length).trim()] = parseFloat(r[k]) || 0;
     }
   });
-  const totalQty = Object.values(branches).reduce((a,b)=>a+b, 0);
+  const totalQty = sumAvailable_(branches);
 
   return {
     number, name, priceRetail, priceWholesale, company, country, color, typeCode, category,
     lastPurchasePrice, purchaseCurrency, exchangeRate, lastPurchaseDate,
-    branches, totalQty
+    branches, totalQty, pub: branches, qtyKnown: false // pub = أرقام الملف المنشور (تصير 1/0 لاحقًا)
   };
 }
 
@@ -824,6 +832,7 @@ function loadItemsFromCache_(){
     const parsed = JSON.parse(raw);
     if(!parsed || !Array.isArray(parsed.items) || !parsed.items.length) return false;
     ITEMS = parsed.items;
+    ITEMS.forEach(it => { it.pub = it.pub || it.branches || {}; it.branches = it.pub; it.qtyKnown = false; it.totalQty = sumAvailable_(it.pub); });
     itemsLastLoadedAt = parsed.savedAt ? new Date(parsed.savedAt) : null;
     itemsLoaded = true;
     return true;
@@ -848,6 +857,7 @@ function loadItems(force){
     renderResults();
     renderAdminOverview();
     renderCapitalReport();
+    loadStock();
     loadSecureItems(); // الإدارة داخلة أصلًا؟ ندمج بيانات الشراء مع النسخة المحلية فورًا
   }
 
@@ -871,6 +881,7 @@ function loadItems(force){
       renderResults();
       renderAdminOverview();
       renderCapitalReport();
+      loadStock();
       loadSecureItems(); // لو الإدارة داخلة أصلًا، نجيب بيانات الشراء المحمية الآن
     },
     error: function(err){
@@ -896,6 +907,67 @@ let SECURE_MAP = null;      // Map: رقم الصنف -> بيانات الشرا
 let secureFetchedAt = 0;
 const SECURE_TTL_MS = 60 * 60 * 1000;
 
+// ===== الكميات الحقيقية (stock_private/current): للموظف والإدارة بعد الدخول فقط =====
+// قراءة واحدة. لا يُعرض رقم من الملف المنشور ككمية أبدًا: بلا هذا المستند تظهر «—».
+let STOCK = null;          // { stores: [..], map: { رقم: [كميات] } }
+let stockError = false, stockFetching = false, stockFetchedAt = 0;
+const STOCK_TTL_MS = 5 * 60 * 1000;
+const STOCK_CACHE_KEY = 'jadu_stock_v1'; // نسخة للعمل بلا إنترنت، تُمسح عند الخروج
+
+function canSeeStock_(){ const u = auth && auth.currentUser; return !!u && (isAdminEmail(u.email) || isStaffUser(u)); }
+
+function applyStockToItems_(){
+  ITEMS.forEach(it => {
+    if(STOCK){
+      const q = STOCK.map[it.number], b = {};
+      STOCK.stores.forEach((s, i) => { b[s] = q ? Number(q[i]) || 0 : 0; });
+      it.branches = b; it.qtyKnown = true;
+    } else { it.branches = it.pub || it.branches; it.qtyKnown = false; }
+    it.totalQty = sumAvailable_(it.branches);
+  });
+}
+
+function refreshStockViews_(){
+  renderResults(); renderAdminOverview(); renderCapitalReport(); refreshOpenDetail_();
+}
+
+function loadStock(){
+  if(!firebaseReady || !db || !canSeeStock_() || !ITEMS.length) return;
+  if(!STOCK){
+    try { STOCK = JSON.parse(localStorage.getItem(STOCK_CACHE_KEY)) || null; } catch(e){}
+  }
+  if(STOCK){ applyStockToItems_(); refreshStockViews_(); }
+  if(stockFetching || (STOCK && Date.now() - stockFetchedAt < STOCK_TTL_MS)) return;
+  stockFetching = true;
+  db.collection('stock_private').doc('current').get().then(doc => {
+    if(!canSeeStock_()) return; // خرج أثناء الانتظار
+    if(!doc.exists) throw new Error('مستند الكميات غير موجود');
+    const d = doc.data();
+    STOCK = { stores: d.stores, map: JSON.parse(d.data) };
+    stockFetchedAt = Date.now(); stockError = false;
+    try { localStorage.setItem(STOCK_CACHE_KEY, JSON.stringify(STOCK)); } catch(e){}
+    applyStockToItems_(); refreshStockViews_();
+  }).catch(err => {
+    console.warn('تعذّر تحميل الكميات', err);
+    stockError = true; renderCapitalReport();
+  }).finally(() => { stockFetching = false; });
+}
+
+function clearStock_(){
+  STOCK = null; stockFetchedAt = 0; stockError = false;
+  try { localStorage.removeItem(STOCK_CACHE_KEY); } catch(e){}
+  applyStockToItems_(); renderResults(); refreshOpenDetail_();
+}
+
+// يحدّث صفحة الصنف فقط إن كانت هي المعروضة الآن، ولا يغلق نموذج تغيير السعر
+function refreshOpenDetail_(){
+  if(!currentItem || employeeStep !== 'detail') return;
+  if(!document.getElementById('view-employee').classList.contains('active')) return;
+  const form = document.getElementById('priceChangeForm'), shown = form && form.style.display;
+  openItemDetail(currentItem.number);
+  if(form) form.style.display = shown;
+}
+
 function applySecureToItems_(){
   if(!SECURE_MAP) return;
   ITEMS.forEach(item => {
@@ -910,9 +982,7 @@ function applySecureToItems_(){
   });
   secureLoaded = true;
   renderCapitalReport();
-  if(currentItem && employeeEntryPoint === "admin"){
-    openItemDetail(currentItem.number); // لتحديث قسم بيانات الشراء المعروض حاليًا لو مفتوح
-  }
+  if(employeeEntryPoint === "admin") refreshOpenDetail_();
 }
 
 function loadSecureItems(forceFetch){
@@ -926,9 +996,17 @@ function loadSecureItems(forceFetch){
   if(secureFetching) return;
 
   secureFetching = true;
-  db.collection('secure_items').get().then(snap => {
+  // مستندان مجمّعان بدل قراءة آلاف المستندات
+  Promise.all([0, 1].map(i => db.collection('secure_items').doc('_bundle_' + i).get())).then(docs => {
+    if(docs.some(d => !d.exists) || docs[0].data().version !== docs[1].data().version) throw new Error('مستندات التكلفة غير مكتملة');
     const map = new Map();
-    snap.forEach(doc => map.set(String(doc.id).trim(), doc.data()));
+    docs.forEach(doc => {
+      const part = JSON.parse(doc.data().data);
+      Object.keys(part).forEach(n => {
+        const v = part[n];
+        map.set(n, { priceWholesale: v[0], lastPurchasePrice: v[1], purchaseCurrency: v[2], exchangeRate: v[3], lastPurchaseDate: v[4] });
+      });
+    });
     SECURE_MAP = map;
     secureFetchedAt = Date.now();
     secureError = false;
@@ -937,7 +1015,7 @@ function loadSecureItems(forceFetch){
     console.warn("تعذّر تحميل بيانات الشراء المحمية من Firestore", err);
     secureError = true;
     if(SECURE_MAP){ applySecureToItems_(); } // نستخدم آخر نسخة ناجحة بدل ما تختفي البيانات
-    else if(currentItem && employeeEntryPoint === "admin"){ openItemDetail(currentItem.number); }
+    else { renderCapitalReport(); if(employeeEntryPoint === "admin") refreshOpenDetail_(); }
   }).finally(() => { secureFetching = false; });
 }
 
@@ -1061,7 +1139,7 @@ function renderResults(){
       <div class="ir-bottom">
         <span class="ir-sub">${subParts.length ? subParts.join(' · ') : ''}</span>
         ${showQty
-          ? `<span class="qty-pill ${inStock ? 'in' : 'out'}">${inStock ? '✓' : '✕'} الكمية: ${formatNum(it.totalQty)}</span>`
+          ? `<span class="qty-pill ${inStock ? 'in' : 'out'}">${inStock ? '✓' : '✕'} الكمية: ${it.qtyKnown ? formatNum(it.totalQty) : '—'}</span>`
           : `<span class="qty-pill ${inStock ? 'in' : 'out'}">${inStock ? '✓ متوفر' : '✕ غير متوفر'}</span>`}
       </div>
       </div>
@@ -1438,7 +1516,7 @@ function openItemDetail(number, opts){
 
   const branchKeys = Object.keys(item.branches);
   const branchCells = branchKeys.map(k => `
-    <div class="stat"><span class="k">${escapeHtml(k)}</span><span class="v">${formatNum(item.branches[k])}</span></div>
+    <div class="stat"><span class="k">${escapeHtml(k)}</span><span class="v">${item.qtyKnown ? formatNum(item.branches[k]) : '—'}</span></div>
   `).join('');
 
   const showQty = currentViewerRole !== "customer"; // الزبون ما يشوف أي بيانات كمية إطلاقًا
@@ -1463,7 +1541,7 @@ function openItemDetail(number, opts){
       ${qrOnly ? '' : `<div class="stat"><span class="k">الشركة المصنعة</span><span class="v">${escapeHtml(item.company) || '—'}</span></div>
       <div class="stat"><span class="k">بلد الصنع</span><span class="v">${escapeHtml(item.country) || '—'}</span></div>
       ${item.color ? `<div class="stat"><span class="k">اللون</span><span class="v">${escapeHtml(item.color)}</span></div>` : ''}`}
-      ${showQty ? `<div class="stat wide"><span class="k">الكمية الإجمالية (كل الفروع)</span><span class="v big">${formatNum(item.totalQty)}</span></div>` : ''}
+      ${showQty ? `<div class="stat wide"><span class="k">الكمية المتوفرة (بدون زواوة)</span><span class="v big">${item.qtyKnown ? formatNum(item.totalQty) : '—'}</span></div>` : ''}
       ${currentViewerRole === "customer" ? `<div class="stat wide ${item.totalQty > 0 ? 'avail-in' : 'avail-out'}"><span class="k">التوفر</span><span class="v big">${item.totalQty > 0 ? '✓ متوفر' : '✕ غير متوفر'}</span></div>` : ''}
     </div>
     ${showQty ? `
@@ -1605,6 +1683,7 @@ function renderAdminOverview(){
       if(statusEl) statusEl.textContent = "جارِ التحديث…";
       syncBtn.disabled = true;
       secureFetchedAt = 0; // المزامنة اليدوية تجلب بيانات الشراء من جديد أيضًا
+      stockFetchedAt = 0;
       loadItems(true);
       setTimeout(() => { renderAdminOverview(); }, 1500); // نعيد الرسم بعد مهلة قصيرة لتحديث الحالة والوقت
     });
@@ -1624,6 +1703,13 @@ function renderCapitalReport(){
   if(!body) return;
   if(!itemsLoaded || !ITEMS.length){
     body.innerHTML = `<div class="empty-note"><span class="spinner"></span> جارِ تحميل بيانات الأصناف…</div>`;
+    return;
+  }
+
+  if(!STOCK || !SECURE_MAP){
+    body.innerHTML = (stockError || secureError)
+      ? '<div class="empty-note" role="alert">تعذّر تحميل الكميات أو أسعار الشراء، لذلك لا يُعرض رأس المال.</div>'
+      : '<div class="empty-note"><span class="spinner"></span> جارِ تحميل الكميات وأسعار الشراء…</div>';
     return;
   }
 
