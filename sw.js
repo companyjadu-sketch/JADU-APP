@@ -3,7 +3,7 @@
 // مباشرة من كود الصفحة نفسها (مع نسخة احتياطية محليًا عبر localStorage)،
 // هذا الملف مسؤول فقط عن تخزين "هيكل" التطبيق (الصفحة، الصور، المكتبات) عشان يفتح بدون إنترنت.
 
-const CACHE_NAME = 'jadu-app-v38';
+const CACHE_NAME = 'jadu-app-v39';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -55,6 +55,20 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
+  if (req.cache === 'no-store') return; // فحص النسخة الجديدة: من الشبكة مباشرة
+
+  // قائمة الأصناف (الأسعار): الشبكة أولًا، والنسخة المخزنة عند الانقطاع فقط
+  if (new URL(req.url).hostname === 'docs.google.com') {
+    event.respondWith(
+      fetch(req)
+        .then(res => {
+          if (res && res.ok) { const copy = res.clone(); caches.open(CACHE_NAME).then(cache => cache.put(req, copy)); }
+          return res;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
 
   // طلب فتح الصفحة نفسها: جرّب الشبكة أول (عشان آخر تحديث)، ولو ما فيه إنترنت ارجع للنسخة المخزنة
   if (req.mode === 'navigate') {

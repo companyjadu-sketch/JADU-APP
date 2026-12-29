@@ -84,7 +84,11 @@ async function call(action, data, opts){
   } catch (e) { const err = new Error("لا يوجد اتصال بالإنترنت"); err.network = true; throw err; }
   const body = await res.json().catch(() => null);
   if (!body) { const err = new Error("تعذّر الوصول للخادم، حاول مرة أخرى"); err.network = true; throw err; }
-  if (!body.ok) throw new Error(body.error || "حدث خطأ");
+  if (!body.ok) {
+    const err = new Error(body.error || "حدث خطأ");
+    err.temporary = /مشغول|بعد لحظات|^Service |timed out|too many/i.test(err.message);
+    throw err;
+  }
   return body.data;
 }
 
@@ -123,6 +127,12 @@ async function qFlush(){
     let q = qGet();
     while (q.length) {
       const job = q[0];
+      // أقدم من يوم: الخادم سيسجّله بوقت الإرسال (تاريخ خاطئ)، فنُسقطه وننبّه
+      if (Date.now() - job.at > 23.5 * 3600000) {
+        q = q.filter(x => x.id !== job.id); qSet(q);
+        alertMsg(`تسجيل محفوظ بتاريخ ${job.date} الساعة ${attFmt12(job.real)} لم يصل للخادم خلال يوم. سجّله من «نسيت التسجيل في يوم سابق».`, "تنبيه");
+        continue;
+      }
       if (job.waitLoc && Date.now() - job.at < 20000) break; // ننتظر تحديد الموقع
       try {
         // rid = رقم المهمة: لو وصل الطلب للخادم وضاع الرد ثم أُعيد الإرسال، يرجع الخادم النتيجة نفسها ولا يكرر التسجيل
@@ -131,7 +141,7 @@ async function qFlush(){
         JOB_RESULT[job.id] = { r };
         onQueuedResult(job, r, null);
       } catch (e) {
-        if (e.network) break; // نعيد المحاولة لاحقًا
+        if (e.network || e.temporary) break; // انقطاع أو خادم مشغول: تبقى المهمة ونعيد لاحقًا
         q = qGet().filter(x => x.id !== job.id); qSet(q);
         JOB_RESULT[job.id] = { err: e };
         onQueuedResult(job, null, e);

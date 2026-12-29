@@ -451,13 +451,14 @@ document.getElementById('adminCapitalBtn')?.addEventListener('click', ()=>{
 });
 
 document.getElementById('saveUsdRateBtn')?.addEventListener('click', async () => {
-  const val = parseFloat(document.getElementById('usdRateInput').value.trim());
+  const val = toNum(document.getElementById('usdRateInput').value);
   const msg = document.getElementById('usdRateMsg');
   if (!val || val <= 0) {
     msg.textContent = "أدخل رقمًا صحيحًا أكبر من صفر";
     msg.className = "msg err";
     return;
   }
+  if (!(await confirmNumbers_([{ label: "سعر صرف الدولار", raw: document.getElementById('usdRateInput').value.trim(), value: val }]))) return;
   SETTINGS.usdRate = val;
   if (!db) {
     msg.textContent = "تم الحفظ محليًا فقط (لا يوجد اتصال بقاعدة البيانات — لن ينعكس على باقي الأجهزة)";
@@ -716,6 +717,10 @@ document.getElementById('staffLogoutBtn')?.addEventListener('click', async ()=>{
 });
 
 document.getElementById('adminLogoutBtn')?.addEventListener('click', async ()=>{
+  // قائمة الأسعار فيها سعر الجملة: لا تبقى بعد الخروج، ولا تُحذف غير المرسلة دون علمك
+  if (priceCart.items.length && !priceCart.shared && !(await showConfirm(`لديك قائمة تغيير أسعار لم تُرسل (${priceCart.items.length} صنف). ستُحذف عند الخروج.`, { title: "تسجيل خروج", okText: "خروج وحذفها", cancelText: "البقاء" }))) return;
+  priceCart = { items: [], shared: false }; savePriceCart(); updatePriceCartBadge();
+  try { localStorage.removeItem('jadu_att_adm'); } catch(e){}
   if (auth) await auth.signOut();
   // نرجع للشاشة الرئيسية بمسح كل ما فوقها من التاريخ، حتى لا يعيد زر الرجوع شاشات الإدارة بعد الخروج
   if (navDepth > 0) history.go(-navDepth); else showView('gate');
@@ -1065,11 +1070,23 @@ function tokenizeQuery(q){
   return q.split(/\s+/).map(t => t.trim()).filter(Boolean);
 }
 
+// توحيد نص البحث: أ/إ/آ=ا، ة=ه، ى=ي، الأرقام العربية=اللاتينية، وبلا تشكيل ولا تطويل
+function normSearch(s){
+  return String(s == null ? '' : s).toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d));
+}
+const searchCache = new WeakMap(); // لا يُحفظ مع الأصناف في التخزين المحلي
+function searchFields_(it){
+  let f = searchCache.get(it);
+  if(!f){ f = { num: normSearch(it.number), name: normSearch(it.name), type: normSearch(it.typeCode) }; searchCache.set(it, f); }
+  return f;
+}
+
 // كل ما كان الرقم أصغر كان الصنف أقرب لما تبحث عنه (0 = تطابق تام، -1 = لا يوجد تطابق)
 function matchRank(it, tokens){
-  const num = it.number.toLowerCase();
-  const name = it.name.toLowerCase();
-  const type = (it.typeCode || '').toLowerCase();
+  const { num, name, type } = searchFields_(it);
   const combined = `${num} ${name} ${type}`;
 
   // شرط أساسي: كل قطعة من قطع البحث لازم تكون موجودة بمكان ما (بالاسم أو الرقم أو شفرة النوع)
@@ -1086,7 +1103,7 @@ function matchRank(it, tokens){
 }
 
 function searchItems(){
-  const raw = document.getElementById('employeeSearchInput').value.trim().toLowerCase();
+  const raw = normSearch(document.getElementById('employeeSearchInput').value.trim());
   let list = ITEMS;
   if(activeCategoryValues !== null){
     list = list.filter(it => activeCategoryValues.includes(it.category));
@@ -1715,6 +1732,7 @@ function renderCapitalReport(){
 
   let totalLYD = 0;
   let missingPriceCount = 0;
+  const badRate = []; // عملة أجنبية بسعر صرف ناقص أو غير معقول
   const byCurrency = {}; // { "دولار": { count, valueLYD } }
 
   ITEMS.forEach(it => {
@@ -1727,6 +1745,8 @@ function renderCapitalReport(){
     const isLYD = /دينار|LYD|ل\.د|د\.ل/i.test(currency);
     const rate = it.exchangeRate > 0 ? it.exchangeRate : 1;
     const effectiveRate = isLYD ? 1 : rate;
+    // الدولار واليورو لا يقل صرفهما عن 3 دنانير؛ اليوان أقل من ذلك طبيعيًا
+    if(it.totalQty > 0 && !isLYD && (!(it.exchangeRate > 0) || (/دولار|يورو/.test(currency) && it.exchangeRate < 3))) badRate.push(it.number);
     const valueLYD = it.lastPurchasePrice * effectiveRate * it.totalQty;
 
     totalLYD += valueLYD;
@@ -1751,6 +1771,7 @@ function renderCapitalReport(){
     <div class="stat-grid branch-grid">
       ${currencyRows || '<div class="empty-note">لا توجد بيانات شراء كافية</div>'}
     </div>
+    ${badRate.length ? `<div class="empty-note" role="alert" style="margin-top:10px;">تنبيه: ${badRate.length} صنف متوفر سعر صرفه خاطئ، فرأس المال أعلاه غير دقيق. صحّحها في المنظومة: ${badRate.slice(0, 40).map(escapeHtml).join('، ')}${badRate.length > 40 ? '…' : ''}</div>` : ''}
     ${missingPriceCount ? `<div class="empty-note" style="margin-top:10px;">تنبيه: ${missingPriceCount} صنف بدون سعر شراء مسجّل — غير محسوبين ضمن رأس المال أعلاه</div>` : ''}
   `;
 }
@@ -1832,12 +1853,12 @@ function updatePriceCartBadge(){
 // إضافة تغيير سعر لصنف إلى القائمة — يتعامل مع حالة "قائمة سابقة تم إرسالها"
 async function addPriceChangeToCart(item, newRetail, newWholesale){
   if(priceCart.items.length && priceCart.shared){
-    const addToOld = await showConfirm(
-      "عندك قائمة سابقة تم إرسالها من قبل ولسا موجودة.\n" +
-      "اضغط \"إضافة للقائمة\" لإضافة هذا التغيير لها، أو \"إلغاء\" لبدء قائمة جديدة (سيتم حذف القديمة).",
-      { title:"قائمة سابقة موجودة", okText:"إضافة للقائمة" }
+    const dropOld = await showConfirm(
+      "عندك قائمة سابقة تم إرسالها ولسا موجودة.\n" +
+      "هذا التغيير يُضاف إليها، إلا إذا اخترت حذفها وبدء قائمة جديدة.",
+      { title:"قائمة سابقة موجودة", okText:"حذف القديمة", cancelText:"إضافة إليها" }
     );
-    if(!addToOld){
+    if(dropOld){
       priceCart = { items: [], shared: false };
     } else {
       priceCart.shared = false;
@@ -1987,7 +2008,8 @@ document.getElementById('shareCartWhatsappBtn')?.addEventListener('click', async
   if(!priceCart.items.length){ await showAlert("القائمة فارغة — أضف تغييرات أولًا"); return; }
   const text = encodeURIComponent(buildPriceCartShareText());
   window.open(`https://wa.me/?text=${text}`, '_blank');
-  afterPriceCartShared();
+  const sent = await showConfirm("هل أُرسلت القائمة فعلًا؟ لا تُسجَّل في السجل إلا بعد تأكيدك.", { title:"تأكيد الإرسال", okText:"نعم، أُرسلت", cancelText:"لا" });
+  if(sent) afterPriceCartShared();
 });
 
 // زر مشاركة قائمة الأسعار: موجود في staff.html فقط. على index.html لا يوجد، فنتخطاه بلا خطأ
@@ -2018,12 +2040,30 @@ document.getElementById('openPriceChangeBtn')?.addEventListener('click', ()=>{
   }
 });
 
+// «١٢٫٥» و«5,2» و«1,250» -> أرقام صحيحة، وأي نص آخر -> NaN
+function toNum(raw){
+  let s = String(raw == null ? '' : raw).trim()
+    .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+    .replace(/٫/g, '.').replace(/[٬،]/g, ',');
+  if(/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');   // فاصلة آلاف
+  else s = s.replace(/^(\d+),(\d{1,2})$/, '$1.$2');                   // فاصلة عشرية
+  return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+}
+
+// رقم فيه فاصلة قد يُفهم بطريقتين: نعرض ما قرأناه وننتظر الموافقة قبل الحفظ
+async function confirmNumbers_(entries){
+  const unclear = entries.filter(e => /[,،٬٫]/.test(e.raw));
+  if(!unclear.length) return true;
+  return await showConfirm(unclear.map(e => `${e.label}: كتبت «${e.raw}» وسيُحفظ \u2066${e.value}\u2069`).join('\n'),
+    { title: "تأكيد الرقم", okText: "صحيح، احفظ", cancelText: "تعديل" });
+}
+
 document.getElementById('pcfAddBtn')?.addEventListener('click', async ()=>{
   const msg = document.getElementById('pcfMsg');
   const rRaw = document.getElementById('pcfNewRetail').value.trim();
   const wRaw = document.getElementById('pcfNewWholesale').value.trim();
-  const newRetail = rRaw ? parseFloat(rRaw) : null;
-  const newWholesale = wRaw ? parseFloat(wRaw) : null;
+  const newRetail = rRaw ? toNum(rRaw) : null;
+  const newWholesale = wRaw ? toNum(wRaw) : null;
 
   if((rRaw && (isNaN(newRetail) || newRetail < 0)) || (wRaw && (isNaN(newWholesale) || newWholesale < 0))){
     msg.textContent = "أدخل أرقامًا صحيحة";
@@ -2036,8 +2076,10 @@ document.getElementById('pcfAddBtn')?.addEventListener('click', async ()=>{
     return;
   }
   if(!currentItem) return;
+  const item = currentItem;
+  if(!(await confirmNumbers_([{ label: "قطاعي", raw: rRaw, value: newRetail }, { label: "جملة", raw: wRaw, value: newWholesale }].filter(e => e.raw)))) return;
 
-  await addPriceChangeToCart(currentItem, newRetail, newWholesale);
+  await addPriceChangeToCart(item, newRetail, newWholesale);
   msg.textContent = "تمت الإضافة إلى قائمة تغيير الأسعار";
   msg.className = "msg ok";
   document.getElementById('pcfNewRetail').value = "";
