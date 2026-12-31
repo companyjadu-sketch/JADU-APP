@@ -183,11 +183,11 @@ function isAdminEmail(email){
   return !!email && ADMIN_HASHES.includes(sha256_(String(email).trim().toLowerCase()));
 }
 
-// حسابا الموظفين (حكيم وأنس) في Firebase Auth — نفس قائمة isStaff() في firestore.rules.
+// حسابات الموظفين (حكيم وأنس وهاتف المحل) في Firebase Auth — نفس قائمة isStaff() في firestore.rules.
 // حساب الموظف لا يفتح أي ميزة إدارية: كل ميزات الإدارة تبقى مربوطة بـ isAdminEmail فقط.
-const STAFF_UIDS = ['8WkeswYmTnTwCynjfEUeVwPZkwA3', 'hfdODZQYB5TWqtBiIViTAbzvivm2'];
+const STAFF_UIDS = ['8WkeswYmTnTwCynjfEUeVwPZkwA3', 'hfdODZQYB5TWqtBiIViTAbzvivm2', 'PdPzGG0hJXUEVc0NEPHMjKAXM7B2'];
 // اسم العرض لصاحب دفعة الصور (by = uid)
-const STAFF_NAMES = { '8WkeswYmTnTwCynjfEUeVwPZkwA3': 'حكيم', 'hfdODZQYB5TWqtBiIViTAbzvivm2': 'أنس' };
+const STAFF_NAMES = { '8WkeswYmTnTwCynjfEUeVwPZkwA3': 'حكيم', 'hfdODZQYB5TWqtBiIViTAbzvivm2': 'أنس', 'PdPzGG0hJXUEVc0NEPHMjKAXM7B2': 'هاتف المحل' };
 const STAFF_EMAIL_DOMAIN = '@jadu-app-90418.firebaseapp.com';
 // طريقة دخول شاشة الموظف في هذا التبويب: 'account' (حساب) أو فارغ (الرمز القديم)
 const EMP_VIA_KEY = 'jadu_emp_via';
